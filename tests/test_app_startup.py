@@ -102,3 +102,37 @@ def test_run_py_entrypoint_exports_app(monkeypatch):
     run_module = importlib.import_module("run")
     assert run_module.app is not None
     assert run_module.app.name == "app"
+
+
+def test_vercel_entrypoint_and_production_smoke(monkeypatch):
+    """Verify api/index.py exports Flask app, missing optional AI keys don't crash, and core routes respond."""
+    import importlib
+    import mongomock
+
+    monkeypatch.setenv("VERCEL", "1")
+    app = create_app(
+        {
+            "FLASK_ENV": "production",
+            "SECRET_KEY": "prod-test-secret-key-with-at-least-32-characters",
+            "MONGODB_URI": "mongodb://127.0.0.1:27017/agent_trio_test",
+            "MONGO_CLIENT_OVERRIDE": mongomock.MongoClient(),
+            "GEMINI_API_KEY": "",
+            "GEMINI_API_KEY_1": "",
+            "GEMINI_API_KEY_2": "",
+            "GEMINI_API_KEY_3": "",
+            "GROQ_API_KEY": "",
+            "GROQ_API_KEY_1": "",
+            "GROQ_API_KEY_2": "",
+            "GROQ_API_KEY_3": "",
+        }
+    )
+    client = app.test_client()
+    assert client.get("/").status_code == 200
+    assert client.get("/static/css/main.css").status_code == 200
+    assert client.get("/login").status_code == 200
+    assert client.get("/register").status_code == 200
+
+    api_index = importlib.import_module("api.index")
+    assert api_index.app is not None
+    assert api_index.app.name == "app"
+

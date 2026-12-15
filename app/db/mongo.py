@@ -89,6 +89,12 @@ class MongoManager:
     def ensure_indexes(self) -> None:
         """Create required unique and compound indexes across all Agent Trio collections."""
         database = self.db
+        try:
+            existing = database["event_assistant_messages"].index_information()
+            if "ix_assistant_msgs_event_user_created" in existing:
+                return
+        except PyMongoError:
+            pass
 
         # 1. users
         database["users"].create_index([("id", ASCENDING)], unique=True, name="uq_users_id")

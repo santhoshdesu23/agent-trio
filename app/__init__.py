@@ -130,7 +130,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         app.config.update(test_config)
 
     # Fail fast on missing/unsafe configuration
-    config_cls.validate(app.config)
+    try:
+        config_cls.validate(app.config)
+    except Exception as exc:
+        app.logger.error("Configuration validation failed: %s", type(exc).__name__)
+        raise
 
     if not app.debug and not app.testing:
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=1)
@@ -138,14 +142,22 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     configure_logging(app.logger, app.config["LOG_LEVEL"])
 
     # Initialize extensions (MongoDB + CSRF)
-    mongo.init_app(app)
-    csrf.init_app(app)
+    try:
+        mongo.init_app(app)
+        csrf.init_app(app)
+    except Exception as exc:
+        app.logger.error("Extension/MongoDB initialization failed: %s", type(exc).__name__, exc_info=True)
+        raise
 
-    from app.routes import api_events_bp, api_v1_bp, web_bp
+    try:
+        from app.routes import api_events_bp, api_v1_bp, web_bp
 
-    app.register_blueprint(web_bp)
-    app.register_blueprint(api_v1_bp)
-    app.register_blueprint(api_events_bp)
+        app.register_blueprint(web_bp)
+        app.register_blueprint(api_v1_bp)
+        app.register_blueprint(api_events_bp)
+    except Exception as exc:
+        app.logger.error("Blueprint registration failed: %s", type(exc).__name__, exc_info=True)
+        raise
 
     register_error_handlers(app)
 
