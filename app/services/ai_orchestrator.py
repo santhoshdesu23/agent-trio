@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -1078,6 +1079,18 @@ def start_event_planning_async(
         return run, False
 
     flask_app = current_app._get_current_object()  # type: ignore[attr-defined]
+    exec_mode = str(flask_app.config.get("AI_EXECUTION_MODE") or "").strip().lower()
+    if exec_mode == "sync" or (exec_mode != "async" and os.getenv("VERCEL") == "1"):
+        execute_reserved_run(
+            run.id,
+            event_id,
+            user_id,
+            groq_client=groq_client,
+            api_keys=api_keys,
+        )
+        refreshed = get_event_agent_run(str(event_id), run.id, user_id)
+        return refreshed, True
+
     executor = _get_ai_executor(flask_app)
 
     def _worker() -> None:
