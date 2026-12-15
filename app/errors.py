@@ -6,7 +6,7 @@ from typing import Any
 
 from flask import Flask, jsonify, render_template, request
 from flask_wtf.csrf import CSRFError
-from sqlalchemy.exc import OperationalError, SQLAlchemyError
+from pymongo.errors import ConnectionFailure, PyMongoError, ServerSelectionTimeoutError
 from werkzeug.exceptions import HTTPException
 
 
@@ -123,8 +123,9 @@ def register_error_handlers(app: Flask) -> None:
             status_code,
         )
 
-    @app.errorhandler(OperationalError)
-    def handle_db_operational_error(exc: OperationalError):
+    @app.errorhandler(ConnectionFailure)
+    @app.errorhandler(ServerSelectionTimeoutError)
+    def handle_db_operational_error(exc: PyMongoError):
         app.logger.error("Database operational error occurred", exc_info=exc)
         if wants_json_response():
             return json_error(
@@ -134,9 +135,9 @@ def register_error_handlers(app: Flask) -> None:
             )
         return render_template("errors/500.html"), 503
 
-    @app.errorhandler(SQLAlchemyError)
-    def handle_sqlalchemy_error(exc: SQLAlchemyError):
-        app.logger.error("Database transaction error occurred", exc_info=exc)
+    @app.errorhandler(PyMongoError)
+    def handle_pymongo_error(exc: PyMongoError):
+        app.logger.error("Database persistence error occurred", exc_info=exc)
         if wants_json_response():
             return json_error(
                 "DATABASE_ERROR",

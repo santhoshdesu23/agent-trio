@@ -64,3 +64,53 @@ def test_403_and_500_error_handlers_do_not_leak_stack_traces():
         }
     }
     assert "do-not-expose" not in api_500.get_data(as_text=True)
+
+
+def test_error_handlers_import_without_sqlalchemy_and_handle_pymongo(monkeypatch):
+    """Verify app.errors imports without sqlalchemy and maps PyMongo errors safely."""
+    import builtins
+    import importlib
+    import sys
+    from pymongo.errors import ConnectionFailure, PyMongoError
+
+    real_import = builtins.__import__
+
+    def _block_sqlalchemy(name, *args, **kwargs):
+        if name == "sqlalchemy" or name.startswith("sqlalchemy."):
+            raise ModuleNotFoundError("No module named 'sqlalchemy'")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _block_sqlalchemy)
+    sys.modules.pop("app.errors", None)
+    errors_mod = importlib.import_module("app.errors")
+    assert hasattr(errors_mod, "register_error_handlers")
+
+    test_app = create_app(
+        {
+            "FLASK_ENV": "testing",
+            "TESTING": False,
+            "PROPAGATE_EXCEPTIONS": False,
+            "SECRET_KEY": "test-suite-cryptographic-secret-key-at-least-32-chars",
+            "MONGODB_URI": "mongodb://127.0.0.1:27017/agent_trio_test",
+            "MONGO_CLIENT_OVERRIDE": mongomock.MongoClient(tz_aware=True),
+        }
+    )
+
+    @test_app.get("/api/v1/_test/db-down")
+    def trigger_db_down():
+        raise ConnectionFailure("mongodb+srv://user:secretpass@cluster.example.net")
+
+    @test_app.get("/api/v1/_test/db-err")
+    def trigger_db_err():
+        raise PyMongoError("internal db error")
+
+    local_client = test_app.test_client()
+    r503 = local_client.get("/api/v1/_test/db-down")
+    assert r503.status_code == 503
+    assert r503.get_json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+    assert "secretpass" not in r503.get_data(as_text=True)
+
+    r500 = local_client.get("/api/v1/_test/db-err")
+    assert r500.status_code == 500
+    assert r500.get_json()["error"]["code"] == "DATABASE_ERROR"
+

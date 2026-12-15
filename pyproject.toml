@@ -7,3 +7,6 @@ addopts = "-v --strict-markers"
 filterwarnings = [
     "ignore::DeprecationWarning:flask_sqlalchemy.*:",
 ]
+
+[tool.vercel]
+entrypoint = "run:app"

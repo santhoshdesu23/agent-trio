@@ -132,37 +132,65 @@ def test_vercel_entrypoint_and_production_smoke(monkeypatch):
     assert client.get("/login").status_code == 200
     assert client.get("/register").status_code == 200
 
-    api_index = importlib.import_module("api.index")
-    assert api_index.app is not None
-    assert api_index.app.name == "app"
+    run_module = importlib.import_module("run")
+    assert run_module.app is not None
+    assert run_module.app.name == "app"
 
 
-def test_ensure_indexes_recovers_partially_initialized_database():
-    """Verify ensure_indexes creates missing indexes even when another collection already has its indexes."""
+def test_ensure_indexes_fresh_full_partial_and_idempotent():
+    """Verify fresh, fully initialized, partially initialized, and repeated MongoDB index initialization."""
     import mongomock
     from pymongo import ASCENDING
     from app.db.mongo import MongoManager
 
     mock_client = mongomock.MongoClient()
-    db = mock_client["partial_test_db"]
-    # Pre-create ONLY event_assistant_messages indexes (partial initialization)
-    db["event_assistant_messages"].create_index([("id", ASCENDING)], unique=True, name="uq_assistant_msgs_id")
-    db["event_assistant_messages"].create_index(
+
+    # 1. Fresh DB initialization
+    mgr = MongoManager()
+    mgr._client = mock_client
+    mgr._db_name = "fresh_test_db"
+    mgr.ensure_indexes()
+    fresh_db = mock_client["fresh_test_db"]
+    assert "uq_users_email_lower" in fresh_db["users"].index_information()
+    assert "uq_events_owner_title_start" in fresh_db["events"].index_information()
+    assert "uq_event_plans_current_event" in fresh_db["event_plans"].index_information()
+    assert "uq_agent_runs_active_event" in fresh_db["agent_runs"].index_information()
+    assert "ix_agent_logs_run_order" in fresh_db["agent_logs"].index_information()
+    assert "uq_event_vendors_event_cat_name" in fresh_db["event_vendors"].index_information()
+    assert "ix_assistant_msgs_event_user_created" in fresh_db["event_assistant_messages"].index_information()
+
+    # 2. Fully initialized DB: no create_index calls on repeated initialization
+    create_calls: list[str] = []
+    orig_create = fresh_db["users"].create_index
+
+    def _spy_create_index(*args, **kwargs):
+        create_calls.append(kwargs.get("name", ""))
+        return orig_create(*args, **kwargs)
+
+    fresh_db["users"].create_index = _spy_create_index  # type: ignore[method-assign]
+    mgr.ensure_indexes()
+    assert create_calls == []
+
+    # 3. Missing index in a collection other than event_assistant_messages
+    fresh_db["events"].drop_index("uq_events_owner_title_start")
+    assert "uq_events_owner_title_start" not in fresh_db["events"].index_information()
+    mgr.ensure_indexes()
+    assert "uq_events_owner_title_start" in fresh_db["events"].index_information()
+
+    # 4. Partially initialized DB (only event_assistant_messages initialized)
+    partial_db = mock_client["partial_test_db"]
+    partial_db["event_assistant_messages"].create_index([("id", ASCENDING)], unique=True, name="uq_assistant_msgs_id")
+    partial_db["event_assistant_messages"].create_index(
         [("event_id", ASCENDING), ("user_id", ASCENDING), ("created_at", ASCENDING)],
         name="ix_assistant_msgs_event_user_created",
     )
-    assert "uq_users_email_lower" not in db["users"].index_information()
-
-    mgr = MongoManager()
-    mgr._client = mock_client
     mgr._db_name = "partial_test_db"
     mgr.ensure_indexes()
-
-    assert "uq_users_email_lower" in db["users"].index_information()
-    assert "uq_events_owner_title_start" in db["events"].index_information()
-    assert "uq_event_plans_current_event" in db["event_plans"].index_information()
-    assert "uq_agent_runs_active_event" in db["agent_runs"].index_information()
-    assert "ix_agent_logs_run_order" in db["agent_logs"].index_information()
-    assert "uq_event_vendors_event_cat_name" in db["event_vendors"].index_information()
+    assert "uq_users_email_lower" in partial_db["users"].index_information()
+    assert "uq_events_owner_title_start" in partial_db["events"].index_information()
+    assert "uq_event_plans_current_event" in partial_db["event_plans"].index_information()
+    assert "uq_agent_runs_active_event" in partial_db["agent_runs"].index_information()
+    assert "ix_agent_logs_run_order" in partial_db["agent_logs"].index_information()
+    assert "uq_event_vendors_event_cat_name" in partial_db["event_vendors"].index_information()
 
 
