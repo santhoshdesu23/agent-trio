@@ -1,4 +1,4 @@
-"""Flask application factory for Agent Trio."""
+"""Flask application factory for Agent Trio (MongoDB + Gemini/Groq)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from dotenv import load_dotenv
 from flask import Flask
 from werkzeug.middleware.proxy_fix import ProxyFix
 
-from app.config import normalize_database_url, resolve_config_class
+from app.config import resolve_config_class
 from app.errors import register_error_handlers
-from app.extensions import csrf, db, migrate
+from app.extensions import csrf, mongo
 from app.logging_config import configure_logging
 from app.security.decorators import load_current_user
 
@@ -31,22 +31,50 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     )
     app.config.from_object(config_cls)
 
-    # Populate runtime values from environment variables before test overrides
+    # Core & MongoDB settings from environment before test overrides
     if not app.config.get("SECRET_KEY"):
         app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "")
-    if not app.config.get("SQLALCHEMY_DATABASE_URI"):
-        app.config["SQLALCHEMY_DATABASE_URI"] = os.getenv("DATABASE_URL", "")
+    if not app.config.get("MONGODB_URI"):
+        app.config["MONGODB_URI"] = os.getenv("MONGODB_URI", "").strip()
+    app.config["MONGODB_DATABASE"] = (
+        os.getenv("MONGODB_DATABASE", app.config.get("MONGODB_DATABASE", "agent_trio")).strip()
+        or "agent_trio"
+    )
     app.config["LOG_LEVEL"] = os.getenv("LOG_LEVEL", app.config.get("LOG_LEVEL", "INFO"))
 
-    # Populate AI settings from environment before test overrides
+    # AI Provider & Key Pool settings
     app.config["AI_PROVIDER"] = (
-        os.getenv("AI_PROVIDER", app.config.get("AI_PROVIDER", "groq")).strip().lower()
+        os.getenv("AI_PROVIDER", app.config.get("AI_PROVIDER", "auto")).strip().lower()
+        or "auto"
+    )
+    app.config["AI_PRIMARY_PROVIDER"] = (
+        os.getenv("AI_PRIMARY_PROVIDER", app.config.get("AI_PRIMARY_PROVIDER", "gemini")).strip().lower()
+        or "gemini"
+    )
+    app.config["AI_FALLBACK_PROVIDER"] = (
+        os.getenv("AI_FALLBACK_PROVIDER", app.config.get("AI_FALLBACK_PROVIDER", "groq")).strip().lower()
         or "groq"
     )
-    app.config["GROQ_API_KEY_1"] = os.getenv("GROQ_API_KEY_1", app.config.get("GROQ_API_KEY_1", "")).strip()
-    app.config["GROQ_API_KEY_2"] = os.getenv("GROQ_API_KEY_2", app.config.get("GROQ_API_KEY_2", "")).strip()
-    app.config["GROQ_API_KEY_3"] = os.getenv("GROQ_API_KEY_3", app.config.get("GROQ_API_KEY_3", "")).strip()
-    app.config["GROQ_MODEL"] = os.getenv("GROQ_MODEL", app.config.get("GROQ_MODEL", "openai/gpt-oss-120b")).strip() or "openai/gpt-oss-120b"
+    app.config["GEMINI_MODEL"] = (
+        os.getenv("GEMINI_MODEL", app.config.get("GEMINI_MODEL", "gemini-2.5-flash")).strip()
+        or "gemini-2.5-flash"
+    )
+    for key_name in (
+        "GEMINI_API_KEY",
+        "GEMINI_API_KEY_1",
+        "GEMINI_API_KEY_2",
+        "GEMINI_API_KEY_3",
+        "GROQ_API_KEY",
+        "GROQ_API_KEY_1",
+        "GROQ_API_KEY_2",
+        "GROQ_API_KEY_3",
+    ):
+        app.config[key_name] = os.getenv(key_name, app.config.get(key_name, "")).strip()
+
+    app.config["GROQ_MODEL"] = (
+        os.getenv("GROQ_MODEL", app.config.get("GROQ_MODEL", "openai/gpt-oss-120b")).strip()
+        or "openai/gpt-oss-120b"
+    )
     try:
         raw_timeout = float(os.getenv("GROQ_TIMEOUT", str(app.config.get("GROQ_TIMEOUT", 60.0))))
         app.config["GROQ_TIMEOUT"] = max(5.0, min(120.0, raw_timeout))
@@ -68,24 +96,38 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     except ValueError:
         app.config["GROQ_MAX_COMPLETION_TOKENS"] = 4096
 
-    for env_key, default_val, low_bound in (
-        ("GROQ_MAX_TOKENS_MASTERMIND", 2400, 1024),
-        ("GROQ_MAX_TOKENS_WORKHORSE", 4500, 3000),
-        ("GROQ_MAX_TOKENS_DEVILS_ADVOCATE", 2600, 1024),
+    for env_key, alias_key, default_val, low_bound in (
+        ("GROQ_MAX_TOKENS_MASTERMIND", "AI_MAX_TOKENS_MASTERMIND", 2400, 1024),
+        ("GROQ_MAX_TOKENS_WORKHORSE", "AI_MAX_TOKENS_WORKHORSE", 4500, 3000),
+        ("GROQ_MAX_TOKENS_DEVILS_ADVOCATE", "AI_MAX_TOKENS_DEVILS_ADVOCATE", 4096, 1024),
     ):
         try:
-            raw_val = os.getenv(env_key)
+            raw_alias = os.getenv(alias_key)
+            raw_val = raw_alias if raw_alias not in (None, "") else os.getenv(env_key)
             parsed = int(raw_val) if raw_val not in (None, "") else default_val
-            app.config[env_key] = max(low_bound, min(8192, parsed))
+            bounded = max(low_bound, min(8192, parsed))
+            app.config[env_key] = bounded
+            if raw_alias not in (None, ""):
+                app.config[alias_key] = bounded
         except ValueError:
             app.config[env_key] = default_val
 
+    try:
+        raw_attempts = os.getenv("AI_MAX_CORRECTION_ATTEMPTS")
+        parsed_attempts = int(raw_attempts) if raw_attempts not in (None, "") else 3
+        app.config["AI_MAX_CORRECTION_ATTEMPTS"] = max(0, min(3, parsed_attempts))
+    except ValueError:
+        app.config["AI_MAX_CORRECTION_ATTEMPTS"] = 3
+
+    try:
+        raw_quota_cd = os.getenv("AI_QUOTA_COOLDOWN_SECONDS")
+        parsed_quota_cd = float(raw_quota_cd) if raw_quota_cd not in (None, "") else 300.0
+        app.config["AI_QUOTA_COOLDOWN_SECONDS"] = max(10.0, min(86400.0, parsed_quota_cd))
+    except ValueError:
+        app.config["AI_QUOTA_COOLDOWN_SECONDS"] = 300.0
+
     if test_config:
         app.config.update(test_config)
-
-    app.config["SQLALCHEMY_DATABASE_URI"] = normalize_database_url(
-        app.config.get("SQLALCHEMY_DATABASE_URI", "")
-    )
 
     # Fail fast on missing/unsafe configuration
     config_cls.validate(app.config)
@@ -95,13 +137,10 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
 
     configure_logging(app.logger, app.config["LOG_LEVEL"])
 
-    # Initialize extensions
-    db.init_app(app)
-    migrate.init_app(app, db)
+    # Initialize extensions (MongoDB + CSRF)
+    mongo.init_app(app)
     csrf.init_app(app)
 
-    # Ensure models are imported for Flask-Migrate metadata discovery
-    from app import models  # noqa: F401
     from app.routes import api_events_bp, api_v1_bp, web_bp
 
     app.register_blueprint(web_bp)
@@ -121,8 +160,5 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         return response
 
-    app.logger.info(
-        "Agent Trio Flask application initialized env=%s",
-        env_override or os.getenv("FLASK_ENV", "development"),
-    )
+    app.logger.info("Agent Trio Flask application initialized env=%s", app.config.get("FLASK_ENV", "unknown"))
     return app

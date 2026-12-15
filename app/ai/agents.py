@@ -106,15 +106,27 @@ class WorkhorseAgent(BaseAgent):
         self,
         event: Event,
         mastermind_output: MastermindOutput,
+        *,
+        correction_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        return build_workhorse_payload(event, mastermind_output)
+        return build_workhorse_payload(
+            event,
+            mastermind_output,
+            correction_context=correction_context,
+        )
 
     def run(
         self,
         event: Event,
         mastermind_output: MastermindOutput,
+        *,
+        correction_context: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], AIInvocationResult[WorkhorseOutput]]:
-        payload = self.build_input(event, mastermind_output)
+        payload = self.build_input(
+            event,
+            mastermind_output,
+            correction_context=correction_context,
+        )
         result = self.client.generate_structured(
             api_key=self.api_key,
             api_key_slot=self.definition.api_key_slot,
@@ -138,16 +150,34 @@ class DevilsAdvocateAgent(BaseAgent):
         event: Event,
         mastermind_output: MastermindOutput,
         workhorse_output: WorkhorseOutput,
+        *,
+        correction_attempt: int = 0,
+        previous_issues: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        return build_devils_advocate_payload(event, mastermind_output, workhorse_output)
+        return build_devils_advocate_payload(
+            event,
+            mastermind_output,
+            workhorse_output,
+            correction_attempt=correction_attempt,
+            previous_issues=previous_issues,
+        )
 
     def run(
         self,
         event: Event,
         mastermind_output: MastermindOutput,
         workhorse_output: WorkhorseOutput,
+        *,
+        correction_attempt: int = 0,
+        previous_issues: list[dict[str, Any]] | None = None,
     ) -> tuple[dict[str, Any], AIInvocationResult[DevilsAdvocateOutput]]:
-        payload = self.build_input(event, mastermind_output, workhorse_output)
+        payload = self.build_input(
+            event,
+            mastermind_output,
+            workhorse_output,
+            correction_attempt=correction_attempt,
+            previous_issues=previous_issues,
+        )
         result = self.client.generate_structured(
             api_key=self.api_key,
             api_key_slot=self.definition.api_key_slot,

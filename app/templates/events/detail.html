@@ -96,7 +96,12 @@
     <div class="ai-preview-top">
       {{ badge('Planning Studio', variant='success') }}
       {% if latest_plan %}
-        <span class="badge badge-warning">Draft v{{ latest_plan.version_number }} &middot; Needs Review</span>
+        <span
+          id="ai-preview-status-badge"
+          class="badge {% if latest_plan.status == 'needs_review' %}badge-warning{% else %}badge-info{% endif %}"
+        >
+          Draft v{{ latest_plan.version_number }} &middot; {{ latest_plan.status|replace('_', ' ')|title }}
+        </span>
       {% endif %}
     </div>
     <h3>AI Planning Studio</h3>
@@ -104,16 +109,18 @@
       Let our three planning specialists turn <strong>{{ event.title }}</strong> into a tailored strategy, day-of schedule, estimated budget, checklist, and feasibility review.
     </p>
 
+    {% set is_run_active = latest_run and latest_run.status in ('pending', 'running') %}
     <div class="ai-trigger-panel">
       <button
         type="button"
         id="ai-generate-btn"
         class="btn btn-primary btn-block"
         data-ai-run-trigger
+        {% if is_run_active %}disabled{% endif %}
       >
-        <span class="spinner is-hidden" id="ai-generate-spinner" aria-hidden="true"></span>
+        <span class="spinner {% if not is_run_active %}is-hidden{% endif %}" id="ai-generate-spinner" aria-hidden="true"></span>
         <span id="ai-generate-label">
-          {% if latest_plan %}Refresh Event Plan{% else %}Generate Event Plan{% endif %}
+          {% if is_run_active %}Planning in Progress...{% elif latest_run and latest_run.status == 'failed' and not latest_plan %}Retry Planning{% elif latest_plan %}Refresh Event Plan{% else %}Generate Event Plan{% endif %}
         </span>
       </button>
 
@@ -143,6 +150,15 @@
   data-runs-url="{{ url_for('api_events.api_list_event_ai_runs', event_id=event.id) }}"
   data-plans-url="{{ url_for('api_events.api_list_event_plans', event_id=event.id) }}"
   data-latest-plan-url="{{ url_for('api_events.api_get_latest_event_plan', event_id=event.id) }}"
+  data-vendors-url="{{ url_for('api_events.api_list_event_vendors', event_id=event.id) }}"
+  data-assistant-url="{{ url_for('api_events.api_list_assistant_messages', event_id=event.id) }}"
+  data-decision-room-url="{{ url_for('api_events.api_get_decision_room', event_id=event.id) }}"
+  data-compare-plans-url="{{ url_for('api_events.api_compare_event_plans', event_id=event.id) }}"
+  data-ai-ready="{{ 'true' if ai_ready else 'false' }}"
+  data-event-currency="{{ event.currency }}"
+  data-current-plan-id="{{ latest_plan.id if latest_plan else '' }}"
+  data-latest-run-id="{{ latest_run.id if latest_run else '' }}"
+  data-latest-run-status="{{ latest_run.status if latest_run else '' }}"
 >
   {{ macos_window_bar(
     'Agent Trio Collaboration Studio',
@@ -162,9 +178,12 @@
       {% endif %}
     </div>
 
+    {% set run_dict = latest_run.to_dict(include_logs=True) if latest_run else None %}
+    {% set correction_summary = run_dict.get('correction_summary') if run_dict else None %}
+    {% set stage_statuses = correction_summary.get('stage_statuses', {}) if correction_summary else {} %}
     {% set logs_by_role = {} %}
     {% if latest_run %}
-      {% for log in latest_run.logs %}
+      {% for log in latest_run._ordered_logs() %}
         {% set _ = logs_by_role.update({log.agent_role: log}) %}
       {% endfor %}
     {% endif %}
@@ -178,8 +197,9 @@
             <p class="ai-agent-role">Strategy lead &amp; dependencies</p>
           </div>
           {% set m_log = logs_by_role.get('mastermind') %}
-          <span class="badge {% if m_log and m_log.status == 'success' %}badge-success{% elif m_log %}badge-error{% else %}badge-neutral{% endif %}" data-agent-status="mastermind">
-            {% if m_log and m_log.status == 'success' %}Completed{% elif m_log %}Needs Attention{% else %}Ready{% endif %}
+          {% set m_running = is_run_active and not m_log and latest_run.current_stage in ('queued', 'mastermind') %}
+          <span class="badge {% if m_log and m_log.status == 'success' %}badge-success{% elif m_log %}badge-error{% elif m_running %}badge-info{% else %}badge-neutral{% endif %}" data-agent-status="mastermind">
+            {% if m_log and m_log.status == 'success' %}Completed{% elif m_log %}Failed{% elif m_running %}Running{% elif is_run_active %}Waiting{% else %}Ready{% endif %}
           </span>
         </div>
         <p class="ai-agent-meta" data-agent-meta="mastermind">
@@ -187,6 +207,10 @@
             Step 1 completed{% if m_log.latency_ms %} in {{ '%.1f'|format(m_log.latency_ms / 1000.0) }}s{% endif %}
           {% elif m_log %}
             Step 1 did not complete
+          {% elif m_running %}
+            Analyzing event requirements
+          {% elif is_run_active %}
+            Waiting to start
           {% else %}
             Step 1 &middot; Maps priorities and key milestones
           {% endif %}
@@ -201,15 +225,23 @@
             <p class="ai-agent-role">Schedule, budget &amp; checklist</p>
           </div>
           {% set w_log = logs_by_role.get('workhorse') %}
-          <span class="badge {% if w_log and w_log.status == 'success' %}badge-success{% elif w_log %}badge-error{% else %}badge-neutral{% endif %}" data-agent-status="workhorse">
-            {% if w_log and w_log.status == 'success' %}Completed{% elif w_log %}Needs Attention{% else %}Ready{% endif %}
+          {% set w_stage = stage_statuses.get('workhorse', 'ready') %}
+          {% set w_running = is_run_active and latest_run.current_stage == 'workhorse' %}
+          <span class="badge {% if w_running %}badge-info{% elif w_stage in ('completed', 'corrected') %}badge-success{% elif w_log %}badge-error{% else %}badge-neutral{% endif %}" data-agent-status="workhorse">
+            {% if w_running %}{% if w_log %}Correcting{% else %}Running{% endif %}{% elif w_stage == 'corrected' %}Corrected{% elif w_stage == 'completed' %}Completed{% elif w_log %}Failed{% elif is_run_active %}Waiting{% else %}Ready{% endif %}
           </span>
         </div>
         <p class="ai-agent-meta" data-agent-meta="workhorse">
-          {% if w_log and w_log.status == 'success' %}
+          {% if w_running %}
+            {% if w_log %}Applying Devil's Advocate feedback{% else %}Building schedule, budget &amp; checklist{% endif %}
+          {% elif w_stage == 'corrected' and w_log %}
+            Corrected (attempt {{ correction_summary.get('attempts_used', 1) }}/{{ correction_summary.get('max_attempts', 3) }}){% if w_log.latency_ms %} in {{ '%.1f'|format(w_log.latency_ms / 1000.0) }}s{% endif %}
+          {% elif w_log and w_log.status == 'success' %}
             Step 2 completed{% if w_log.latency_ms %} in {{ '%.1f'|format(w_log.latency_ms / 1000.0) }}s{% endif %}
           {% elif w_log %}
             Step 2 did not complete
+          {% elif is_run_active %}
+            Waiting for strategy
           {% else %}
             Step 2 &middot; Builds schedule, estimates, and tasks
           {% endif %}
@@ -224,15 +256,23 @@
             <p class="ai-agent-role">Quality &amp; risk reviewer</p>
           </div>
           {% set d_log = logs_by_role.get('devils_advocate') %}
-          <span class="badge {% if d_log and d_log.status == 'success' %}badge-success{% elif d_log %}badge-error{% else %}badge-neutral{% endif %}" data-agent-status="devils_advocate">
-            {% if d_log and d_log.status == 'success' %}Completed{% elif d_log %}Needs Attention{% else %}Ready{% endif %}
+          {% set d_stage = stage_statuses.get('devils_advocate', 'ready') %}
+          {% set d_reviewing = is_run_active and latest_run.current_stage == 'devils_advocate' %}
+          <span class="badge {% if d_reviewing %}badge-info{% elif d_stage == 'passed' %}badge-success{% elif d_stage == 'issues_detected' %}badge-warning{% elif d_log %}badge-error{% else %}badge-neutral{% endif %}" data-agent-status="devils_advocate">
+            {% if d_reviewing %}Reviewing{% elif d_stage == 'passed' %}Passed{% elif d_stage == 'issues_detected' %}Issues Detected{% elif d_log %}Failed{% elif is_run_active %}Waiting{% else %}Ready{% endif %}
           </span>
         </div>
         <p class="ai-agent-meta" data-agent-meta="devils_advocate">
-          {% if d_log and d_log.status == 'success' %}
-            Step 3 completed{% if d_log.latency_ms %} in {{ '%.1f'|format(d_log.latency_ms / 1000.0) }}s{% endif %}
+          {% if d_reviewing %}
+            Checking timing gaps, costs, and risks
+          {% elif d_stage == 'passed' and d_log %}
+            Review passed{% if d_log.latency_ms %} in {{ '%.1f'|format(d_log.latency_ms / 1000.0) }}s{% endif %}
+          {% elif d_stage == 'issues_detected' and d_log %}
+            Issues detected{% if correction_summary and correction_summary.get('unresolved_actionable_count', 0) > 0 %} ({{ correction_summary.get('unresolved_actionable_count') }} actionable){% endif %}
           {% elif d_log %}
             Step 3 did not complete
+          {% elif is_run_active %}
+            Waiting for initial plan
           {% else %}
             Step 3 &middot; Checks timing gaps, costs, and risks
           {% endif %}
@@ -244,8 +284,13 @@
       <div class="ai-stage-summary">
         <strong>Plan Status:</strong>
         <span id="ai-workflow-stage-text">
-          {% if latest_plan %}
-            Draft v{{ latest_plan.version_number }} is ready below &middot; Review findings before booking vendors.
+          {% if is_run_active %}
+            AI Planning Started &mdash; Mastermind, Workhorse, and Devil's Advocate are building your plan...
+          {% elif latest_plan %}
+            Version {{ latest_plan.version_number }} saved as <strong>{{ latest_plan.status|replace('_', ' ')|title }}</strong>{% if correction_summary and correction_summary.get('attempts_used', 0) > 0 %} &middot; Correction attempt {{ correction_summary.get('attempts_used') }}/{{ correction_summary.get('max_attempts', 3) }}{% endif %}.
+          {% elif is_run_active %}
+            <span class="badge badge-info">Active</span>
+            <span>AI Planning Started &mdash; Mastermind, Workhorse, and Devil's Advocate are building your plan...</span>
           {% elif latest_run and latest_run.status == 'failed' %}
             Your last attempt stopped early. You can retry planning above.
           {% else %}
@@ -272,6 +317,32 @@
       {% endif %}
     </div>
 
+    <div
+      id="ai-correction-summary"
+      class="ai-correction-banner {% if not (correction_summary and (correction_summary.get('attempts_used', 0) > 0 or correction_summary.get('resolved_issues') or correction_summary.get('latest_feedback'))) %}is-hidden{% endif %}"
+      role="region"
+      aria-label="Correction Loop Summary"
+    >
+      {% if correction_summary and (correction_summary.get('attempts_used', 0) > 0 or correction_summary.get('resolved_issues') or correction_summary.get('latest_feedback')) %}
+        <div class="ai-correction-head">
+          <span class="badge badge-info">
+            Correction Attempt {{ correction_summary.get('attempts_used', 0) }}/{{ correction_summary.get('max_attempts', 3) }}
+          </span>
+          <span class="badge badge-success">
+            Resolved: {{ correction_summary.get('resolved_issues', [])|length }}
+          </span>
+          <span class="badge {% if correction_summary.get('unresolved_issues', [])|length > 0 %}badge-warning{% else %}badge-neutral{% endif %}">
+            Unresolved: {{ correction_summary.get('unresolved_issues', [])|length }}
+          </span>
+        </div>
+        {% if correction_summary.get('latest_feedback') %}
+          <p class="ai-correction-feedback">
+            <strong>Feedback to Workhorse:</strong> {{ correction_summary.get('latest_feedback') }}
+          </p>
+        {% endif %}
+      {% endif %}
+    </div>
+
     <div class="studio-tabs ai-tabs" role="tablist" aria-label="Event Plan Sections">
       <button type="button" class="studio-tab is-active" role="tab" aria-selected="true" data-studio-tab="overview">Plan Overview</button>
       <button type="button" class="studio-tab" role="tab" aria-selected="false" data-studio-tab="schedule">
@@ -283,8 +354,17 @@
       <button type="button" class="studio-tab" role="tab" aria-selected="false" data-studio-tab="checklist">
         Checklist &amp; Resources
       </button>
+      <button type="button" class="studio-tab" role="tab" aria-selected="false" data-studio-tab="vendors">
+        Vendors ({{ vendor_count|default(0) }})
+      </button>
+      <button type="button" class="studio-tab" role="tab" aria-selected="false" data-studio-tab="assistant">
+        AI Assistant
+      </button>
       <button type="button" class="studio-tab" role="tab" aria-selected="false" data-studio-tab="review">
         Review &amp; Risks{% if latest_plan %} ({{ latest_plan.review_issues|length }}){% endif %}
+      </button>
+      <button type="button" class="studio-tab" role="tab" aria-selected="false" data-studio-tab="decision-room">
+        Decision Room
       </button>
       <button type="button" class="studio-tab" role="tab" aria-selected="false" data-studio-tab="history">
         Draft History
@@ -306,6 +386,14 @@
               <h4>1. Strategy Overview</h4>
               <p>{{ m_out.get('event_analysis', '') }}</p>
               <p><strong>Approach:</strong> {{ m_out.get('planning_strategy', '') }}</p>
+              {% if m_out.get('task_categories') %}
+                <h5>Task Breakdown &amp; Priorities</h5>
+                <ul>
+                  {% for cat in m_out.get('task_categories', []) %}
+                    <li><strong>{{ cat.name }}</strong> ({{ cat.priority|upper }} &middot; {{ cat.target_budget_share_percent }}%)</li>
+                  {% endfor %}
+                </ul>
+              {% endif %}
               {% if m_out.get('assumptions') %}
                 <h5>Key Assumptions</h5>
                 <ul>
@@ -342,9 +430,17 @@
             </div>
           </div>
         {% else %}
-          <div class="empty-state ai-empty-state">
-            <h3 class="empty-state-title">No Event Plan Yet</h3>
-            <p class="empty-state-text">Click <strong>Generate Event Plan</strong> above to create your tailored strategy, schedule, estimated budget, checklist, and risk review.</p>
+          <div class="empty-state ai-empty-state" id="ai-overview-empty-state">
+            {% if is_run_active %}
+              <h3 class="empty-state-title">AI Planning in Progress</h3>
+              <p class="empty-state-text">Mastermind, Workhorse, and Devil's Advocate are generating your event plan. It will appear here automatically as soon as it is ready.</p>
+            {% elif latest_run and latest_run.status == 'failed' %}
+              <h3 class="empty-state-title">Plan Generation Interrupted</h3>
+              <p class="empty-state-text">{{ latest_run.error_message or 'Something interrupted plan generation.' }} Click <strong>Retry Planning</strong> above to try again.</p>
+            {% else %}
+              <h3 class="empty-state-title">No Event Plan Yet</h3>
+              <p class="empty-state-text">Click <strong>Generate Event Plan</strong> above to create your tailored strategy, schedule, estimated budget, checklist, and risk review.</p>
+            {% endif %}
           </div>
         {% endif %}
       </div>
@@ -463,6 +559,45 @@
         {% endif %}
       </div>
 
+      <div class="studio-pane" data-studio-pane="vendors" id="ai-pane-vendors" role="tabpanel">
+        <div class="empty-state ai-empty-state">
+          <p class="empty-state-text">Loading vendors...</p>
+        </div>
+      </div>
+
+      <div class="studio-pane" data-studio-pane="assistant" id="ai-pane-assistant" role="tabpanel">
+        <div class="assistant-shell">
+          {% if not ai_ready %}
+            <div class="alert alert-warning" role="status">
+              The AI Assistant is currently unavailable until workspace AI credentials are configured. Vendor management and plan editing remain fully available.
+            </div>
+          {% endif %}
+          <div class="workspace-toolbar">
+            <div>
+              <strong>Event-Aware Assistant</strong>
+              <p class="ai-checklist-meta">Answers using your saved event details, schedule, budget, checklist, vendors, and review findings.</p>
+            </div>
+            <button type="button" id="assistant-clear-btn" class="btn btn-outline btn-xs">Clear History</button>
+          </div>
+          <div id="assistant-messages" class="assistant-messages" aria-live="polite"></div>
+          <div class="assistant-examples" id="assistant-examples">
+            <button type="button" class="btn btn-outline btn-xs" data-assistant-prompt="How much budget is remaining?">How much budget is remaining?</button>
+            <button type="button" class="btn btn-outline btn-xs" data-assistant-prompt="Which tasks are pending or overdue?">Which tasks are pending or overdue?</button>
+            <button type="button" class="btn btn-outline btn-xs" data-assistant-prompt="Which vendors are not confirmed?">Which vendors are not confirmed?</button>
+            <button type="button" class="btn btn-outline btn-xs" data-assistant-prompt="What are the biggest risks in this event?">Biggest risks?</button>
+          </div>
+          <div class="assistant-compose">
+            <label for="assistant-input" class="sr-only">Ask a question about this event</label>
+            <input type="text" id="assistant-input" class="form-input" maxlength="1000" placeholder="Ask about your budget, schedule conflicts, pending tasks, or vendors...">
+            <button type="button" id="assistant-send-btn" class="btn btn-primary btn-sm">
+              <span class="spinner is-hidden" id="assistant-spinner" aria-hidden="true"></span>
+              <span id="assistant-send-label">Ask</span>
+            </button>
+          </div>
+          <div id="assistant-error" class="alert alert-error is-hidden" role="status"></div>
+        </div>
+      </div>
+
       <div class="studio-pane" data-studio-pane="review" id="ai-pane-review" role="tabpanel">
         {% if latest_plan %}
           {% set d_out = latest_plan.devils_advocate_output %}
@@ -494,6 +629,35 @@
             <p class="card-subtitle">No issues flagged in this plan draft.</p>
           {% endif %}
 
+          {% set resolved_list = correction_summary.get('resolved_issues', []) if correction_summary else [] %}
+          {% if resolved_list %}
+            <div class="ai-output-box" style="margin-top: 1rem;">
+              <h4>Resolved During Correction ({{ resolved_list|length }})</h4>
+              <div class="ai-issue-list">
+                {% for item in resolved_list %}
+                  <article class="ai-issue-card" data-severity="resolved">
+                    <div class="ai-issue-top">
+                      <strong>{{ item.title }}</strong>
+                      <span class="badge badge-success">Resolved</span>
+                    </div>
+                    <p>{{ item.explanation }}</p>
+                  </article>
+                {% endfor %}
+              </div>
+            </div>
+          {% endif %}
+
+          {% if d_out.get('non_blocking_suggestions') %}
+            <div class="ai-output-box" style="margin-top: 1rem;">
+              <h4>Non-Blocking Suggestions ({{ d_out.get('non_blocking_suggestions', [])|length }})</h4>
+              <ul>
+                {% for item in d_out.get('non_blocking_suggestions', []) %}
+                  <li>{{ item }}</li>
+                {% endfor %}
+              </ul>
+            </div>
+          {% endif %}
+
           {% if d_out.get('unresolved_assumptions') %}
             <div class="ai-output-box" style="margin-top: 1rem;">
               <h4>Items Still Needing Confirmation</h4>
@@ -511,6 +675,12 @@
         {% endif %}
       </div>
 
+      <div class="studio-pane" data-studio-pane="decision-room" id="ai-pane-decision-room" role="tabpanel">
+        <div class="empty-state ai-empty-state">
+          <p class="empty-state-text">Run AI planning to inspect the Mastermind → Workhorse → Devil's Advocate Decision Room, execution logs, and version comparisons.</p>
+        </div>
+      </div>
+
       <div class="studio-pane" data-studio-pane="history" id="ai-pane-history" role="tabpanel">
         {% if run_history %}
           <div class="ai-history-list">
@@ -522,9 +692,14 @@
                     {% if run.status == 'completed' %}Completed{% elif run.status == 'failed' %}Incomplete{% else %}In Progress{% endif %}
                   </span>
                 </div>
+                {% set r_summary = run.to_dict().get('correction_summary', {}) %}
                 <p class="ai-checklist-meta">
                   {% if run.status == 'completed' %}
-                    Plan generated cleanly across all three planning steps.
+                    {% if r_summary.get('attempts_used', 0) > 0 %}
+                      Completed with {{ r_summary.get('attempts_used') }}/{{ r_summary.get('max_attempts', 3) }} correction attempt(s).
+                    {% else %}
+                      Plan generated cleanly on first review.
+                    {% endif %}
                   {% elif run.error_message %}
                     {{ run.error_message }}
                   {% else %}

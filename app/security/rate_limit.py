@@ -64,3 +64,4 @@ class LoginRateLimiter:
 
 
 login_rate_limiter = LoginRateLimiter()
+assistant_rate_limiter = LoginRateLimiter()

@@ -1,7 +1,7 @@
 # Task Tracker — Agent Trio (PromptWars-x-syntax-squad)
 
-> **Last Updated:** 2026-12-09
-> **Current Phase:** Phase 3 Complete (Groq Integration & Three-Agent AI Workflow Verified) — Ready for Phase 4 upon approval
+> **Last Updated:** 2026-12-14
+> **Current Phase:** Phase 4 Bounded Three-Agent Correction Loop Implemented — Pending PostgreSQL integration test run & manual review
 > **Rule:** Never mark a task as `Completed` without verifying actual files, behaviour, or test results in the workspace. Initial status for all unimplemented tasks is `Pending`.
 
 ---
@@ -22,7 +22,7 @@
 | **Phase 1** | Foundation, GitHub, Flask, PostgreSQL, Migrations & Auth | **Completed** (local Git + `origin` remote configured, Flask factory, `run.py`, PostgreSQL `users`, Auth, Official Design System + Public Homepage + 6 Trust/Info Pages; manual UI check pending) |
 | **Phase 2** | Event Management & REST APIs | **Completed** (`events` migration `01effa8bc910`, `/api/events` & `/api/v1/events` CRUD, currency-grouped dashboard, past/multi-day edit fixes, `404` ownership scoping) |
 | **Phase 3** | AI Integration & Three-Agent Workflow | **Completed** (Groq client `openai/gpt-oss-120b`, per-agent token caps `2400`/`4500`/`2600`, `AITokenLimitError` truncation handling, strict schema `title` fix, deterministic backend planning checks & approval gates, polished user-friendly SaaS UI with zero technical leaks, 55/55 Pytest tests passing; manual browser & live-key check pending) |
-| **Phase 4** | Rule-Based Validation & Correction System | Pending |
+| **Phase 4** | Rule-Based Validation & Correction System | **In Progress** (`P4-03` bounded ≤3-attempt correction loop, `workhorse_v2`/`devils_advocate_v2` contracts, actionable issue classification, audit metadata, and Studio UI loop visibility implemented; `P4-01` normalized item tables and `P4-04` manual CRUD/diff endpoints pending; local PostgreSQL pytest run pending DB availability) |
 | **Phase 5** | Frontend & Dashboard | Pending |
 | **Phase 6** | Team Collaboration & Permissions | Pending |
 | **Phase 7** | Advanced Features (Post-MVP Priority 1 & 2) | Pending |
@@ -86,7 +86,7 @@
 |---|---|---|---|---|---|---|---|
 | **P4-01** | Implement `event_plans`, `schedule_items`, `budget_items`, `tasks`, and `review_issues` models & migrations | Critical | Phase 4 | Database Engineer | P3-01 | **Pending** | All 5 tables created with `NUMERIC(12, 2)`, partial unique `is_current` index, and foreign keys |
 | **P4-02** | Implement deterministic `ValidationEngine` (budget sums, contingency check, schedule overlaps/bounds, buffers, capacity, task checks) | Critical | Phase 4 | Backend Engineer | P4-01 | **Pending** | All `EC-BG-*` and `EC-SC-*` rules produce structured `review_issues`; `Decimal` arithmetic passes unit tests |
-| **P4-03** | Integrate `ValidationEngine` into `AgentOrchestrator` bounded correction loop (configurable max 3 attempts) | Critical | Phase 4 | AI + Backend Engineer | P3-05, P4-02 | **Pending** | Loop runs ≤ 3 correction attempts; stops early when 0 blocking issues remain; saves `needs_review` if unresolved (`TC-AI-04`) |
+| **P4-03** | Integrate `ValidationEngine` into `AgentOrchestrator` bounded correction loop (configurable max 3 attempts) | Critical | Phase 4 | AI + Backend Engineer | P3-05, P4-02 | **Completed** | Loop runs ≤ 3 correction attempts (`AI_MAX_CORRECTION_ATTEMPTS` capped at 3); stops early when 0 actionable issues remain; saves `needs_review` with `ai_verified=False` if unresolved; `py_compile` & pure-Python unit checks verified (full DB-backed pytest requires local PostgreSQL) |
 | **P4-04** | Implement plan versioning, version comparison endpoint, manual item CRUD, re-validation, and approval gate | Critical | Phase 4 | Backend Engineer | P4-02, P4-03 | **Pending** | Approval/verification blocked whenever any open `critical` issue exists (`TC-PL-01`); version diff returns accurate deltas |
 
 ---

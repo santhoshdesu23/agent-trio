@@ -1,18 +1,16 @@
-"""Database connectivity and health verification service."""
+"""Database connectivity and health verification service (MongoDB)."""
 
 from __future__ import annotations
 
-from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
+from pymongo.errors import PyMongoError
 
-from app.extensions import db
+from app.db.mongo import get_mongo_db
 
 
 def check_database_health() -> bool:
-    """Verify PostgreSQL connection with a lightweight read-only query."""
+    """Verify MongoDB connection with a lightweight ping command."""
     try:
-        db.session.execute(text("SELECT 1"))
+        get_mongo_db().command("ping")
         return True
-    except SQLAlchemyError:
-        db.session.rollback()
+    except (PyMongoError, RuntimeError):
         return False

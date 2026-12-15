@@ -72,7 +72,7 @@ class EventCreateInput(BaseModel):
     timezone: str = Field(default="UTC", max_length=64)
     guest_count: int
     budget_total: Decimal
-    currency: str = Field(default="USD", min_length=3, max_length=3)
+    currency: str = Field(default="INR", min_length=3, max_length=3)
 
     # Supported schedule inputs (either ISO start_at/end_at OR date + time/duration)
     event_date: date | None = None
@@ -130,9 +130,9 @@ class EventCreateInput(BaseModel):
     @field_validator("currency", mode="before")
     @classmethod
     def validate_currency(cls, value: Any) -> str:
-        code = str(value or "USD").strip().upper()
+        code = str(value or "INR").strip().upper()
         if not _CURRENCY_RE.match(code):
-            raise ValueError("Currency must be a 3-letter ISO code (e.g., USD).")
+            raise ValueError("Currency must be a 3-letter ISO code (e.g., INR, USD).")
         return code
 
     @field_validator("duration_minutes", mode="before")
@@ -156,6 +156,9 @@ class EventCreateInput(BaseModel):
         resolved_start: datetime | None = None
         resolved_end: datetime | None = None
 
+        if self.end_date is not None and self.event_date is not None and self.end_date < self.event_date:
+            raise ValueError("End date cannot be earlier than start date.")
+
         if self.start_at is not None:
             resolved_start = _parse_iso_datetime(self.start_at, self.timezone)
             if self.end_at is not None:
@@ -164,8 +167,9 @@ class EventCreateInput(BaseModel):
                 resolved_end = resolved_start + timedelta(minutes=self.duration_minutes)
             else:
                 raise ValueError("Provide either end_at or duration_minutes with start_at.")
-        elif self.event_date is not None and self.start_time is not None:
-            local_start = datetime.combine(self.event_date, self.start_time, tzinfo=tz)
+        elif self.event_date is not None:
+            effective_start_time = self.start_time or time(0, 0)
+            local_start = datetime.combine(self.event_date, effective_start_time, tzinfo=tz)
             resolved_start = local_start.astimezone(timezone.utc)
             if self.end_time is not None:
                 effective_end_date = self.end_date or self.event_date
@@ -174,10 +178,12 @@ class EventCreateInput(BaseModel):
             elif self.duration_minutes is not None:
                 resolved_end = resolved_start + timedelta(minutes=self.duration_minutes)
             else:
-                raise ValueError("Provide either an end time or duration in minutes.")
+                effective_end_date = self.end_date or self.event_date
+                local_end = datetime.combine(effective_end_date, time(23, 59), tzinfo=tz)
+                resolved_end = local_end.astimezone(timezone.utc)
         else:
             raise ValueError(
-                "Event date and start time (or ISO start_at) are required."
+                "Event date (or ISO start_at) is required."
             )
 
         now_utc = datetime.now(timezone.utc)

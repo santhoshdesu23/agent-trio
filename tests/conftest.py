@@ -1,19 +1,26 @@
-"""Pytest fixtures using an isolated PostgreSQL test database."""
+"""Pytest fixtures using isolated MongoDB (TEST_MONGODB_URI or mongomock)."""
 
 from __future__ import annotations
 
 import os
 import re
 
+import mongomock
 import pytest
-from flask_migrate import upgrade as alembic_upgrade
-from sqlalchemy import text
 
 from app import create_app
-from app.extensions import db
-from app.security.rate_limit import login_rate_limiter
+from app.db.mongo import get_mongo_db
+from app.security.rate_limit import assistant_rate_limiter, login_rate_limiter
 
-DEFAULT_TEST_DB_URL = "postgresql+psycopg://aditya@127.0.0.1:5432/agent_trio_test"
+COLLECTIONS = (
+    "users",
+    "events",
+    "event_plans",
+    "agent_runs",
+    "agent_logs",
+    "event_vendors",
+    "event_assistant_messages",
+)
 
 
 def extract_csrf_token(html: str) -> str:
@@ -26,48 +33,71 @@ def extract_csrf_token(html: str) -> str:
 
 @pytest.fixture(scope="session")
 def app():
-    """Create a Flask app configured for isolated PostgreSQL testing."""
-    test_db_url = os.getenv("TEST_DATABASE_URL", DEFAULT_TEST_DB_URL)
-    if "test" not in test_db_url.lower():
-        raise RuntimeError(
-            "Refusing to run test suite against non-test database URI."
-        )
-
-    flask_app = create_app(
-        {
+    """Create a Flask app configured for isolated MongoDB testing."""
+    test_mongo_uri = os.getenv("TEST_MONGODB_URI", "").strip()
+    if test_mongo_uri:
+        if "test" not in test_mongo_uri.lower():
+            raise RuntimeError("Refusing to run test suite against non-test MongoDB URI.")
+        config_override = {
             "FLASK_ENV": "testing",
             "TESTING": True,
             "SECRET_KEY": "test-suite-cryptographic-secret-key-at-least-32-chars",
-            "SQLALCHEMY_DATABASE_URI": test_db_url,
+            "MONGODB_URI": test_mongo_uri,
+            "MONGODB_DATABASE": os.getenv("MONGODB_DATABASE", "agent_trio_test"),
             "WTF_CSRF_ENABLED": True,
             "LOGIN_RATE_LIMIT_MAX_ATTEMPTS": 5,
             "LOGIN_RATE_LIMIT_WINDOW_SECONDS": 60,
+            "GEMINI_API_KEY": "",
+            "GEMINI_API_KEY_1": "",
+            "GEMINI_API_KEY_2": "",
+            "GEMINI_API_KEY_3": "",
+            "GROQ_API_KEY": "",
+            "GROQ_API_KEY_1": "",
+            "GROQ_API_KEY_2": "",
+            "GROQ_API_KEY_3": "",
+            "AI_AUTO_START_ON_CREATE": False,
         }
-    )
+    else:
+        mock_client = mongomock.MongoClient(tz_aware=True)
+        config_override = {
+            "FLASK_ENV": "testing",
+            "TESTING": True,
+            "SECRET_KEY": "test-suite-cryptographic-secret-key-at-least-32-chars",
+            "MONGODB_URI": "mongodb://127.0.0.1:27017/agent_trio_test",
+            "MONGODB_DATABASE": "agent_trio_test",
+            "MONGO_CLIENT_OVERRIDE": mock_client,
+            "WTF_CSRF_ENABLED": True,
+            "LOGIN_RATE_LIMIT_MAX_ATTEMPTS": 5,
+            "LOGIN_RATE_LIMIT_WINDOW_SECONDS": 60,
+            "GEMINI_API_KEY": "",
+            "GEMINI_API_KEY_1": "",
+            "GEMINI_API_KEY_2": "",
+            "GEMINI_API_KEY_3": "",
+            "GROQ_API_KEY": "",
+            "GROQ_API_KEY_1": "",
+            "GROQ_API_KEY_2": "",
+            "GROQ_API_KEY_3": "",
+            "AI_AUTO_START_ON_CREATE": False,
+        }
 
-    with flask_app.app_context():
-        alembic_upgrade()
-        db.session.remove()
-
+    flask_app = create_app(config_override)
     yield flask_app
 
-    with flask_app.app_context():
-        db.session.remove()
-        db.engine.dispose()
+    ext = flask_app.extensions.get("mongo")
+    if ext is not None:
+        ext.close()
 
 
 @pytest.fixture(autouse=True)
 def clean_state(app):
-    """Reset database tables and rate limiter state before each test."""
+    """Reset MongoDB collections and rate limiters before each test."""
     login_rate_limiter.reset_all()
+    assistant_rate_limiter.reset_all()
     with app.app_context():
-        db.session.remove()
-        db.session.execute(text("TRUNCATE TABLE users CASCADE;"))
-        db.session.commit()
+        db = get_mongo_db()
+        for name in COLLECTIONS:
+            db[name].delete_many({})
     yield
-    with app.app_context():
-        db.session.rollback()
-        db.session.remove()
 
 
 @pytest.fixture()

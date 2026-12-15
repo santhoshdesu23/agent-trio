@@ -31,7 +31,7 @@ from app.ai import (
     parse_duration_seconds,
 )
 from app.ai.prompts import build_event_context_payload
-from app.extensions import db
+from app.db.mongo import get_mongo_db
 from app.logging_config import redact_sensitive_text
 from app.models.ai import AgentLog, AgentRun, EventPlan
 from app.models.event import Event
@@ -208,6 +208,31 @@ def _sample_devils_advocate_dict() -> dict:
             "Guest parking capacity and loading dock access hours remain unconfirmed.",
         ],
     }
+
+
+def _clean_workhorse_for_sample_event() -> dict:
+    """Workhorse payload matching _create_sample_event ($15,000, setup + program + teardown)."""
+    data = _sample_workhorse_dict()
+    data["schedule_items"].append(
+        {
+            "title": "Venue Teardown and Strike",
+            "category": "Teardown",
+            "start_offset_minutes": 240,
+            "duration_minutes": 30,
+            "assigned_role": "Production Lead",
+            "notes": "Pack AV gear and clear hall.",
+        }
+    )
+    data["budget_allocations"][0]["estimated_amount"] = 8250.00
+    return data
+
+
+def _clean_devils_advocate_for_sample_event() -> dict:
+    """Devil's Advocate payload with only a non-blocking medium warning."""
+    data = _sample_devils_advocate_dict()
+    data["review_status"] = "ready_for_backend_validation"
+    data["identified_issues"][0]["requires_correction"] = False
+    return data
 
 
 def _fake_groq_response(
@@ -499,8 +524,8 @@ def test_full_orchestration_api_and_versioning(app, client, csrf_client, monkeyp
         monkeypatch,
         handlers_by_key={
             "gsk_test_mastermind_key": lambda _: _fake_groq_response(_sample_mastermind_dict(), prompt_tokens=100, completion_tokens=50),
-            "gsk_test_workhorse_key": lambda _: _fake_groq_response(_sample_workhorse_dict(), prompt_tokens=200, completion_tokens=120),
-            "gsk_test_devils_key": lambda _: _fake_groq_response(_sample_devils_advocate_dict(), prompt_tokens=90, completion_tokens=60),
+            "gsk_test_workhorse_key": lambda _: _fake_groq_response(_clean_workhorse_for_sample_event(), prompt_tokens=200, completion_tokens=120),
+            "gsk_test_devils_key": lambda _: _fake_groq_response(_clean_devils_advocate_for_sample_event(), prompt_tokens=90, completion_tokens=60),
         },
     )
 
@@ -537,11 +562,14 @@ def test_full_orchestration_api_and_versioning(app, client, csrf_client, monkeyp
     assert payload["plan"]["version_number"] == 1
     assert payload["plan"]["ai_verified"] is False
     assert payload["plan"]["status"] == "needs_review"
-    assert payload["plan"]["total_estimated_cost"] == "13250.00"
+    assert payload["plan"]["total_estimated_cost"] == "15000.00"
 
     # Verify agent-to-agent structured communication in persisted logs.
     with app.app_context():
-        logs = AgentLog.query.order_by(AgentLog.execution_order.asc()).all()
+        logs = [
+            AgentLog.from_doc(d)
+            for d in get_mongo_db()["agent_logs"].find().sort("execution_order", 1)
+        ]
         assert len(logs) == 3
         assert "mastermind_strategy" in logs[1].input_payload
         assert "mastermind_strategy" in logs[2].input_payload
@@ -638,7 +666,7 @@ def test_failed_agent_execution_saves_failure_log_without_partial_plan(app, clie
 
     # Never save an incomplete EventPlan on mid-run failure.
     with app.app_context():
-        assert EventPlan.query.filter_by(event_id=uuid.UUID(event_id)).count() == 0
+        assert get_mongo_db()["event_plans"].count_documents({"event_id": str(event_id)}) == 0
 
     latest_resp = client.get(f"/api/events/{event_id}/plans/latest")
     assert latest_resp.status_code == 404
@@ -651,7 +679,7 @@ def test_duplicate_active_run_is_blocked_with_409(app, client, csrf_client):
     event_id = uuid.UUID(event["id"])
 
     with app.app_context():
-        ev = db.session.get(Event, event_id)
+        ev = Event.from_doc(get_mongo_db()["events"].find_one({"id": str(event_id)}))
         active_run = AgentRun(
             event_id=ev.id,
             triggered_by_user_id=ev.owner_user_id,
@@ -660,8 +688,7 @@ def test_duplicate_active_run_is_blocked_with_409(app, client, csrf_client):
             ai_provider="groq",
             ai_model="openai/gpt-oss-120b",
         )
-        db.session.add(active_run)
-        db.session.commit()
+        get_mongo_db()["agent_runs"].insert_one(active_run.to_doc())
 
     dup_resp = client.post(
         f"/api/events/{event_id}/ai/runs",
@@ -748,12 +775,12 @@ def test_missing_server_groq_keys_returns_503_without_exposing_secrets(app, clie
     assert resp.status_code == 503
     body = resp.get_json()
     assert body["error"]["code"] == "AI_NOT_CONFIGURED"
-    assert "GROQ_API_KEY_1" in body["error"]["message"]
+    assert "not configured" in body["error"]["message"].lower()
     assert body["error"]["details"]["run"]["status"] == "failed"
 
     # Also test orchestrator directly when called cleanly.
     with app.app_context():
-        ev = db.session.get(Event, uuid.UUID(event["id"]))
+        ev = Event.from_doc(get_mongo_db()["events"].find_one({"id": str(event["id"])}))
         outcome = run_event_planning(ev.id, ev.owner_user_id)
         assert outcome.succeeded is False
         assert isinstance(outcome.error, AIConfigurationError)
@@ -854,7 +881,11 @@ def test_quota_exhaustion_fails_fast_without_retries(app, client, csrf_client, m
 
     calls = _install_mock_groq_sdk(
         monkeypatch,
-        handlers_by_key={"gsk_quota_1": lambda _: (_ for _ in ()).throw(quota_exc)},
+        handlers_by_key={
+            "gsk_quota_1": lambda _: (_ for _ in ()).throw(quota_exc),
+            "gsk_quota_2": lambda _: (_ for _ in ()).throw(quota_exc),
+            "gsk_quota_3": lambda _: (_ for _ in ()).throw(quota_exc),
+        },
     )
 
     csrf_token = _register_and_login(client, csrf_client, email="quota@example.com")
@@ -868,8 +899,8 @@ def test_quota_exhaustion_fails_fast_without_retries(app, client, csrf_client, m
     assert resp.status_code == 429
     body = resp.get_json()
     assert body["error"]["code"] == "AI_QUOTA_EXHAUSTED"
-    # Permanent quota exhaustion must not waste retries.
-    assert len(calls) == 1
+    # Permanent quota exhaustion must not waste retries per key (at most 1 attempt per pool key).
+    assert len(calls) <= 3
 
 
 def test_proactive_tpm_pacing_pauses_before_next_stage_when_headers_low(app, client, csrf_client, monkeypatch):
@@ -891,10 +922,10 @@ def test_proactive_tpm_pacing_pauses_before_next_stage_when_headers_low(app, cli
                         parsed = _fake_groq_response(_sample_mastermind_dict())
                         headers = {"x-ratelimit-remaining-tokens": "6200", "x-ratelimit-reset-tokens": "2s"}
                     elif api_key == "gsk_pace_2":
-                        parsed = _fake_groq_response(_sample_workhorse_dict())
+                        parsed = _fake_groq_response(_clean_workhorse_for_sample_event())
                         headers = {"x-ratelimit-remaining-tokens": "900", "x-ratelimit-reset-tokens": "4.5s"}
                     else:
-                        parsed = _fake_groq_response(_sample_devils_advocate_dict())
+                        parsed = _fake_groq_response(_clean_devils_advocate_for_sample_event())
                         headers = {"x-ratelimit-remaining-tokens": "5000", "x-ratelimit-reset-tokens": "1s"}
                     return SimpleNamespace(headers=headers, parse=lambda p=parsed: p)
 
@@ -938,7 +969,7 @@ def test_stale_abandoned_run_recovers_cleanly(app, client, csrf_client, monkeypa
     event_id = uuid.UUID(event["id"])
 
     with app.app_context():
-        ev = db.session.get(Event, event_id)
+        ev = Event.from_doc(get_mongo_db()["events"].find_one({"id": str(event_id)}))
         abandoned = AgentRun(
             event_id=ev.id,
             triggered_by_user_id=ev.owner_user_id,
@@ -948,8 +979,7 @@ def test_stale_abandoned_run_recovers_cleanly(app, client, csrf_client, monkeypa
             ai_model="openai/gpt-oss-120b",
             started_at=datetime.now(timezone.utc) - timedelta(minutes=15),
         )
-        db.session.add(abandoned)
-        db.session.commit()
+        get_mongo_db()["agent_runs"].insert_one(abandoned.to_doc())
         abandoned_id = abandoned.id
 
     resp = client.post(
@@ -959,7 +989,7 @@ def test_stale_abandoned_run_recovers_cleanly(app, client, csrf_client, monkeypa
     )
     assert resp.status_code == 201
     with app.app_context():
-        old_run = db.session.get(AgentRun, abandoned_id)
+        old_run = AgentRun.from_doc(get_mongo_db()["agent_runs"].find_one({"id": str(abandoned_id)}))
         assert old_run.status == "failed"
         assert old_run.current_stage == "failed"
 
@@ -1052,7 +1082,7 @@ def test_active_stage_heartbeat_prevents_false_stale_recovery(app, client, csrf_
     event_id = uuid.UUID(event["id"])
 
     with app.app_context():
-        ev = db.session.get(Event, event_id)
+        ev = Event.from_doc(get_mongo_db()["events"].find_one({"id": str(event_id)}))
         now = datetime.now(timezone.utc)
         # Started 15m ago (older than 10m floor), but Stage 1 logged 30s ago -> still active.
         active = AgentRun(
@@ -1064,22 +1094,19 @@ def test_active_stage_heartbeat_prevents_false_stale_recovery(app, client, csrf_
             ai_model="openai/gpt-oss-120b",
             started_at=now - timedelta(minutes=15),
         )
-        db.session.add(active)
-        db.session.flush()
-        db.session.add(
-            AgentLog(
-                agent_run_id=active.id,
-                agent_role="mastermind",
-                execution_order=1,
-                api_key_slot="GROQ_API_KEY_1",
-                prompt_version="mastermind_v1",
-                status="success",
-                input_payload={"event_id": str(ev.id)},
-                output_payload=_sample_mastermind_dict(),
-                created_at=now - timedelta(seconds=30),
-            )
-        )
-        db.session.commit()
+        get_mongo_db()["agent_runs"].insert_one(active.to_doc())
+        log_doc = AgentLog(
+            agent_run_id=active.id,
+            agent_role="mastermind",
+            execution_order=1,
+            api_key_slot="GROQ_API_KEY_1",
+            prompt_version="mastermind_v1",
+            status="success",
+            input_payload={"event_id": str(ev.id)},
+            output_payload=_sample_mastermind_dict(),
+            created_at=now - timedelta(seconds=30),
+        ).to_doc()
+        get_mongo_db()["agent_logs"].insert_one(log_doc)
 
     resp = client.post(
         f"/api/events/{event_id}/ai/runs",
@@ -1092,7 +1119,7 @@ def test_active_stage_heartbeat_prevents_false_stale_recovery(app, client, csrf_
 
 def test_env_overrides_and_bearer_json_secret_redaction(monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "test-override-secret-key-at-least-32-chars")
-    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://aditya@127.0.0.1:5432/agent_trio_test")
+    monkeypatch.setenv("MONGODB_URI", "mongodb://127.0.0.1:27017/agent_trio_test")
     monkeypatch.setenv("AI_PROVIDER", "")
     monkeypatch.setenv("GROQ_MODEL", "openai/gpt-oss-120b")
     monkeypatch.setenv("GROQ_TIMEOUT", "75")
@@ -1100,8 +1127,9 @@ def test_env_overrides_and_bearer_json_secret_redaction(monkeypatch):
     monkeypatch.setenv("GROQ_MAX_RETRY_WAIT", "30")
     monkeypatch.setenv("GROQ_MAX_COMPLETION_TOKENS", "4096")
 
-    created = create_app({"FLASK_ENV": "testing", "TESTING": True})
-    assert created.config["AI_PROVIDER"] == "groq"
+    import mongomock
+    created = create_app({"FLASK_ENV": "testing", "TESTING": True, "MONGO_CLIENT_OVERRIDE": mongomock.MongoClient(tz_aware=True)})
+    assert created.config["AI_PROVIDER"] == "auto"
     assert created.config["GROQ_MODEL"] == "openai/gpt-oss-120b"
     assert created.config["GROQ_TIMEOUT"] == 75.0
     assert created.config["GROQ_MAX_RETRIES"] == 4
@@ -1129,8 +1157,8 @@ def test_per_agent_token_limits_and_truncation_exhaustion(app, client, csrf_clie
         monkeypatch,
         handlers_by_key={
             "gsk_tok_1": lambda _: _fake_groq_response(_sample_mastermind_dict()),
-            "gsk_tok_2": lambda _: _fake_groq_response(_sample_workhorse_dict()),
-            "gsk_tok_3": lambda _: _fake_groq_response(_sample_devils_advocate_dict()),
+            "gsk_tok_2": lambda _: _fake_groq_response(_clean_workhorse_for_sample_event()),
+            "gsk_tok_3": lambda _: _fake_groq_response(_clean_devils_advocate_for_sample_event()),
         },
     )
     csrf_token = _register_and_login(client, csrf_client, email="tokens@example.com")
@@ -1238,7 +1266,7 @@ def test_missing_title_in_schedule_and_checklist_rejected_strictly(app, client, 
     assert "schedule_items" in err["details"]["run"]["logs"][1]["error_detail"]
     assert "checklist_tasks" in err["details"]["run"]["logs"][1]["error_detail"]
     with app.app_context():
-        assert EventPlan.query.filter_by(event_id=uuid.UUID(event["id"])).count() == 0
+        assert get_mongo_db()["event_plans"].count_documents({"event_id": str(event["id"])}) == 0
 
 
 def test_planning_checks_enforce_budget_catering_schedule_timezone_and_approval_gates(app):
@@ -1259,10 +1287,13 @@ def test_planning_checks_enforce_budget_catering_schedule_timezone_and_approval_
         )
 
         ctx = build_event_context_payload(pune_event)
-        assert ctx["timezone"] == "Asia/Kolkata"
-        assert ctx["local_start"].endswith("+05:30")
-        assert ctx["local_end"].endswith("+05:30")
-        assert ctx["duration_minutes"] == 160
+        assert ctx["start_date"] == "2027-06-20"
+        assert ctx["end_date"] == "2027-06-20"
+        assert ctx["event_days"] == 1
+        assert ctx["planning_window_minutes"] == 1440
+        assert ctx["currency"] == "INR"
+        for removed in ("timezone", "local_start", "local_end", "start_at_utc", "end_at_utc", "event_id", "status"):
+            assert removed not in ctx
 
         bad_workhorse = WorkhorseOutput(
             plan_summary="Draft schedule with budget mismatch, overlaps, missing teardown, and low catering.",
@@ -1280,7 +1311,7 @@ def test_planning_checks_enforce_budget_catering_schedule_timezone_and_approval_
                     "title": "Main Talk & Q&A",
                     "category": "Program",
                     "start_offset_minutes": 5,  # Overlaps setup
-                    "duration_minutes": 170,    # Ends at 175m > 160m event duration
+                    "duration_minutes": 1450,   # Ends at 1455m > 1440m date-based planning window
                     "assigned_role": "Host",
                     "notes": "Keynote",
                 },

@@ -1,0 +1,4 @@
+# Isolated dependencies for running scripts/migrate_postgres_to_mongo.py only.
+# Do NOT merge into the regular application requirements.txt.
+psycopg[binary]==3.3.6
+pymongo==4.11.3

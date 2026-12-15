@@ -1,75 +1,53 @@
-"""User ORM model aligned with PROJECT_PLAN.md Section 6.3."""
+"""User document model for MongoDB persistence."""
 
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Index, String, func, text
-from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
-
-from app.extensions import db
+from app.db.mongo import ensure_utc
 
 
-class User(db.Model):
-    """Registered user account."""
+@dataclass
+class User:
+    """Registered user account stored in the `users` MongoDB collection."""
 
-    __tablename__ = "users"
-    __table_args__ = (
-        Index("ix_users_lower_email", func.lower( text("email") ), unique=True),
-    )
+    email: str
+    password_hash: str
+    full_name: str
+    timezone: str = "UTC"
+    is_active: bool = True
+    id: uuid.UUID = field(default_factory=uuid.uuid4)
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        primary_key=True,
-        default=uuid.uuid4,
-    )
-    email: Mapped[str] = mapped_column(
-        String(255),
-        nullable=False,
-        unique=True,
-    )
-    password_hash: Mapped[str] = mapped_column(
-        String(255),
-        nullable=False,
-    )
-    full_name: Mapped[str] = mapped_column(
-        String(150),
-        nullable=False,
-    )
-    timezone: Mapped[str] = mapped_column(
-        String(64),
-        nullable=False,
-        default="UTC",
-        server_default="UTC",
-    )
-    is_active: Mapped[bool] = mapped_column(
-        Boolean,
-        nullable=False,
-        default=True,
-        server_default=text("true"),
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        nullable=False,
-        default=lambda: datetime.now(timezone.utc),
-        server_default=func.now(),
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        nullable=False,
-        default=lambda: datetime.now(timezone.utc),
-        server_default=func.now(),
-        onupdate=lambda: datetime.now(timezone.utc),
-    )
+    def to_doc(self) -> dict[str, Any]:
+        return {
+            "id": str(self.id),
+            "email": self.email,
+            "email_lower": self.email.strip().lower(),
+            "password_hash": self.password_hash,
+            "full_name": self.full_name,
+            "timezone": self.timezone,
+            "is_active": bool(self.is_active),
+            "created_at": ensure_utc(self.created_at),
+            "updated_at": ensure_utc(self.updated_at),
+        }
 
-    events = relationship(
-        "Event",
-        back_populates="owner",
-        cascade="all, delete-orphan",
-        passive_deletes=True,
-    )
+    @classmethod
+    def from_doc(cls, doc: dict[str, Any]) -> "User":
+        return cls(
+            id=uuid.UUID(str(doc["id"])),
+            email=str(doc["email"]),
+            password_hash=str(doc["password_hash"]),
+            full_name=str(doc["full_name"]),
+            timezone=str(doc.get("timezone") or "UTC"),
+            is_active=bool(doc.get("is_active", True)),
+            created_at=ensure_utc(doc.get("created_at")) or datetime.now(timezone.utc),
+            updated_at=ensure_utc(doc.get("updated_at")) or datetime.now(timezone.utc),
+        )
 
     def to_safe_dict(self) -> dict[str, object]:
         """Serialize non-sensitive user fields for API responses and templates."""

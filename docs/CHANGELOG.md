@@ -8,7 +8,26 @@ All notable documentation, architecture, database, and implementation changes to
 
 ## [Unreleased]
 
-- *Phase 4+ features (Deterministic Rule Validation Engine, Bounded 3-Attempt Correction Loop, Team Collaboration RBAC, Cloud Deployment) remain planned and unimplemented.*
+- *Remaining Phase 4+ items (normalized `schedule_items` / `budget_items` / `tasks` / `review_issues` tables, manual item CRUD & version diffing, Team Collaboration RBAC, Cloud Deployment) remain planned.*
+
+---
+
+## [0.6.0] - 2026-12-14 (Phase 4: Bounded Three-Agent Feedback & Correction Loop)
+
+### Added
+- **Bounded 3-Attempt Correction Loop (`app/services/ai_orchestrator.py`):**
+  - Orchestrates `Mastermind` (once) → `Workhorse` → `Devil's Advocate` → deterministic `evaluate_plan_consistency` + `merge_review_issues` + `classify_actionable_issues`.
+  - Automatically sends structured feedback (`previous_workhorse_output`, `devils_advocate_findings`, `backend_validation_findings`, `required_corrections`, and preservation instructions) to Workhorse when actionable issues remain, and re-reviews with Devil's Advocate and backend checks.
+  - Strictly bounded to `AI_MAX_CORRECTION_ATTEMPTS` (default and hard cap `3`); stops early when zero actionable issues remain; saves unresolved runs honestly as `needs_review` with `ai_verified=False`.
+- **Actionable Issue Classification & Diffing (`app/services/planning_checks.py`, `app/schemas/ai.py`):**
+  - Added `requires_correction` and `non_blocking_suggestions` to Devil's Advocate schema (`devils_advocate_v2`) to separate critical/high blockers from cosmetic suggestions and external-verification gates (`UNVERIFIED_MARKET_PRICES`, `UNVERIFIED_VENUE_CAPACITY`).
+  - Added `classify_actionable_issues()` and `diff_review_issues()` to track resolved vs unresolved issues across attempts.
+- **Per-Attempt Audit Metadata (`app/models/ai.py`):**
+  - Recorded `correction_attempt` (`0..3`), `execution_sequence`, feedback summaries, and stage statuses in `AgentLog` execution metadata and exposed `correction_attempts_used`, `max_correction_attempts`, and `correction_summary` in `AgentRun.to_dict()`.
+- **Agent Trio Studio Loop Visibility (`app/templates/events/detail.html`, `app/static/js/main.js`, `app/static/css/main.css`):**
+  - Displays per-agent loop states (`Generating`, `Corrected`, `Reviewing`, `Issues Detected`, `Passed`), `Correction Attempt N/3`, feedback returned to Workhorse, resolved vs unresolved issues, and honest `Draft` / `Needs Review` plan status.
+- **Phase 4 Test Suite (`tests/test_ai_phase4.py`):**
+  - Added 10 unit and mocked integration tests covering clean first review, 1st/2nd correction passes, 3-attempt cap, `needs_review` fallback, deterministic catch of false AI pass, invalid correction preservation of prior versions, transient retry vs correction separation, and provider timeout handling.
 
 ---
 

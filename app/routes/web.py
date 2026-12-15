@@ -39,12 +39,16 @@ from app.security.decorators import (
     login_required,
 )
 from app.security.rate_limit import login_rate_limiter
+from app.ai.key_pool import build_key_pools_from_config
 from app.services.ai_orchestrator import (
     get_latest_event_plan,
+    is_ai_configured,
     list_event_agent_runs,
     list_event_plans,
-    resolve_agent_api_keys,
+    recover_stale_runs_for_event,
+    start_event_planning_async,
 )
+from app.services.vendor_service import list_event_vendors
 from app.services.auth_service import (
     DuplicateEmailError,
     InvalidCredentialsError,
@@ -361,30 +365,51 @@ def event_new():
         "location": "",
         "guest_count": "",
         "budget_total": "",
-        "currency": "USD",
+        "currency": current_app.config.get("DEFAULT_EVENT_CURRENCY", "INR") or "INR",
     }
 
     if request.method == "POST":
         form_data = _extract_event_form_data(request.form)
+        default_tz = user.timezone or current_app.config.get("DEFAULT_EVENT_TIMEZONE", "UTC") or "UTC"
+        default_currency = current_app.config.get("DEFAULT_EVENT_CURRENCY", "INR") or "INR"
+        effective_end_date = form_data["end_date"] or form_data["event_date"] or None
+        raw_tz = (request.form.get("timezone") or "").strip()
+        raw_currency = (request.form.get("currency") or "").strip().upper()
         try:
             payload = EventCreateInput(
                 title=form_data["title"],
                 description=form_data["description"],
                 event_type=form_data["event_type"],
                 event_date=form_data["event_date"] or None,
-                end_date=form_data["end_date"] or None,
-                start_time=form_data["start_time"] or None,
-                end_time=form_data["end_time"] or None,
+                end_date=effective_end_date,
+                start_time=form_data["start_time"] or "00:00",
+                end_time=form_data["end_time"] or "23:59",
                 duration_minutes=form_data["duration_minutes"] or None,
-                timezone=form_data["timezone"],
+                timezone=raw_tz or default_tz,
                 location=form_data["location"],
                 guest_count=form_data["guest_count"],
                 budget_total=form_data["budget_total"],
-                currency=form_data["currency"],
+                currency=raw_currency or default_currency,
             )
             event = create_event(user.id, payload)
             current_app.logger.info("Event created via UI id=%s owner=%s", event.id, user.id)
-            flash("Event created successfully.", "success")
+            if is_ai_configured(current_app.config) and current_app.config.get(
+                "AI_AUTO_START_ON_CREATE", True
+            ):
+                try:
+                    start_event_planning_async(event.id, user.id)
+                    flash(
+                        "Event created. Mastermind, Workhorse, and Devil's Advocate have started building your plan.",
+                        "success",
+                    )
+                except Exception:
+                    current_app.logger.warning(
+                        "Auto-start AI planning dispatch failed for event=%s",
+                        event.id,
+                    )
+                    flash("Event created successfully.", "success")
+            else:
+                flash("Event created successfully.", "success")
             return redirect(url_for("web.event_detail", event_id=event.id))
         except ValidationError as exc:
             form_errors = format_pydantic_errors(exc)
@@ -409,16 +434,16 @@ def event_detail(event_id: str):
     """Display details and AI Planning Studio for an owned event."""
     user = load_current_user()
     event = _load_owned_event_for_html(event_id, user.id)
+    recover_stale_runs_for_event(event.id, user.id)
     run_history = list_event_agent_runs(event.id, user.id)
     latest_run = run_history[0] if run_history else None
     latest_plan = get_latest_event_plan(event.id, user.id)
     plan_versions = list_event_plans(event.id, user.id)
-    keys = resolve_agent_api_keys(current_app.config)
+    vendors = list_event_vendors(event.id, user.id)
+    pools = build_key_pools_from_config(current_app.config)
     ai_ready = bool(
-        (current_app.config.get("GROQ_MODEL") or "").strip()
-        and keys["mastermind"]
-        and keys["workhorse"]
-        and keys["devils_advocate"]
+        pools["gemini"].has_any_keys()
+        or ((current_app.config.get("GROQ_MODEL") or "").strip() and pools["groq"].has_any_keys())
     )
     return render_template(
         "events/detail.html",
@@ -429,6 +454,7 @@ def event_detail(event_id: str):
         latest_run=latest_run,
         latest_plan=latest_plan,
         plan_versions=plan_versions,
+        vendor_count=len(vendors),
         ai_ready=ai_ready,
     )
 

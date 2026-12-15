@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 
 from app import create_app
-from app.config import ConfigurationError, normalize_database_url
+from app.config import ConfigurationError
+from app.db.mongo import extract_database_name
 from app.logging_config import redact_sensitive_text
 
 
@@ -33,18 +34,19 @@ def test_startup_rejects_missing_or_placeholder_secret_key():
             {
                 "FLASK_ENV": "testing",
                 "SECRET_KEY": "replace-with-strong-random-secret",
-                "SQLALCHEMY_DATABASE_URI": "postgresql+psycopg://aditya@127.0.0.1:5432/agent_trio_test",
+                "MONGODB_URI": "mongodb://127.0.0.1:27017/agent_trio_test",
             }
         )
 
 
-def test_startup_rejects_missing_database_url():
-    with pytest.raises(ConfigurationError, match="DATABASE_URL"):
+def test_startup_rejects_missing_database_url(monkeypatch):
+    monkeypatch.delenv("MONGODB_URI", raising=False)
+    with pytest.raises(ConfigurationError, match="MONGODB_URI"):
         create_app(
             {
                 "FLASK_ENV": "testing",
                 "SECRET_KEY": "a-valid-secret-key-for-testing-purposes-only",
-                "SQLALCHEMY_DATABASE_URI": "",
+                "MONGODB_URI": "",
             }
         )
 
@@ -55,7 +57,7 @@ def test_startup_rejects_short_production_secret():
             {
                 "FLASK_ENV": "production",
                 "SECRET_KEY": "too-short-secret",
-                "SQLALCHEMY_DATABASE_URI": "postgresql+psycopg://aditya@127.0.0.1:5432/agent_trio_test",
+                "MONGODB_URI": "mongodb://127.0.0.1:27017/agent_trio_test",
             }
         )
 
@@ -66,7 +68,7 @@ def test_startup_rejects_unknown_flask_env():
             {
                 "FLASK_ENV": "staging_unknown",
                 "SECRET_KEY": "test-suite-cryptographic-secret-key-at-least-32-chars",
-                "SQLALCHEMY_DATABASE_URI": "postgresql+psycopg://aditya@127.0.0.1:5432/agent_trio_test",
+                "MONGODB_URI": "mongodb://127.0.0.1:27017/agent_trio_test",
             }
         )
 
@@ -80,30 +82,22 @@ def test_sensitive_log_redaction():
     assert "token=[REDACTED]" in redacted
 
 
-def test_normalize_database_url_handles_cloud_schemes():
-    assert (
-        normalize_database_url("postgres://user:pass@host:5432/db")
-        == "postgresql+psycopg://user:pass@host:5432/db"
-    )
-    assert (
-        normalize_database_url("postgresql://user:pass@host:5432/db")
-        == "postgresql+psycopg://user:pass@host:5432/db"
-    )
-    assert (
-        normalize_database_url("postgresql+psycopg://user:pass@host:5432/db")
-        == "postgresql+psycopg://user:pass@host:5432/db"
-    )
+def test_extract_database_name_handles_mongo_uris():
+    assert extract_database_name("mongodb://127.0.0.1:27017/agent_trio_test") == "agent_trio_test"
+    assert extract_database_name("mongodb+srv://user:pass@cluster.mongodb.net/prod_db?retryWrites=true") == "prod_db"
+    assert extract_database_name("mongodb://127.0.0.1:27017", "custom_db") == "custom_db"
 
 
 def test_run_py_entrypoint_exports_app(monkeypatch):
     import importlib
     import os
+    import mongomock
 
     monkeypatch.setenv("FLASK_ENV", "testing")
     monkeypatch.setenv("SECRET_KEY", "test-suite-cryptographic-secret-key-at-least-32-chars")
     monkeypatch.setenv(
-        "DATABASE_URL",
-        os.getenv("TEST_DATABASE_URL", "postgresql+psycopg://aditya@127.0.0.1:5432/agent_trio_test"),
+        "MONGODB_URI",
+        os.getenv("TEST_MONGODB_URI", "mongodb://127.0.0.1:27017/agent_trio_test"),
     )
     run_module = importlib.import_module("run")
     assert run_module.app is not None

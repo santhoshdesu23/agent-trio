@@ -1,9 +1,8 @@
 """Flask extension instances initialized via the application factory."""
 
-from flask_migrate import Migrate
-from flask_sqlalchemy import SQLAlchemy
 from flask_wtf.csrf import CSRFProtect
 
-db = SQLAlchemy()
-migrate = Migrate()
+from app.db.mongo import MongoManager
+
+mongo = MongoManager()
 csrf = CSRFProtect()

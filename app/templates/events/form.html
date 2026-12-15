@@ -24,6 +24,42 @@
   <section class="card macos-window">
     {{ macos_window_bar('Edit · ' ~ form_data.get('title', 'Event') if is_edit else 'New Event Details') }}
     <div class="card-body">
+      {% if not is_edit %}
+        <div
+          id="event-prefill-panel"
+          class="event-prefill-panel"
+          data-prefill-url="{{ url_for('api_events.api_prefill_event') }}"
+          data-user-timezone="{{ user.timezone or 'UTC' }}"
+        >
+          <div class="event-prefill-head">
+            <div>
+              <h2 class="event-prefill-title">Quick Pre-fill from Description</h2>
+              <p class="event-prefill-subtitle">
+                Describe your event in English or Hinglish — we will extract fields for you to review and edit before saving.
+              </p>
+            </div>
+            <span class="badge badge-info">AI Assistant</span>
+          </div>
+          <div class="event-prefill-input-row">
+            <label for="event-prefill-input" class="sr-only">Describe your event</label>
+            <textarea
+              id="event-prefill-input"
+              class="form-textarea"
+              rows="2"
+              maxlength="2000"
+              placeholder='Example: "Wedding in Pune, 200 guests, 8 lakh budget, February 15, simple ceremony with premium catering."'
+            ></textarea>
+            <div class="event-prefill-actions">
+              <button type="button" id="event-prefill-btn" class="btn btn-secondary btn-sm">
+                <span class="spinner is-hidden" id="event-prefill-spinner" aria-hidden="true"></span>
+                <span id="event-prefill-label">Pre-fill Form</span>
+              </button>
+            </div>
+          </div>
+          <div id="event-prefill-status" class="event-prefill-status is-hidden" role="status" aria-live="polite"></div>
+        </div>
+      {% endif %}
+
       {% if form_errors.get('__all__') or form_errors.get('form') %}
         <div class="flash-stack">
           {{ alert(form_errors.get('__all__') or form_errors.get('form'), category='error', dismissible=false) }}
@@ -35,21 +71,22 @@
         method="post"
         action="{{ url_for('web.event_edit', event_id=event.id) if is_edit else url_for('web.event_new') }}"
         data-loading-form
+        {% if not is_edit %}data-simple-event-form{% endif %}
         novalidate
       >
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
-        {{ form_field(
-          'title',
-          'Event name',
-          value=form_data.get('title', ''),
-          type='text',
-          required=true,
-          error=form_errors.get('title'),
-          placeholder='Annual Product Summit'
-        ) }}
+        {% if not is_edit %}
+          {{ form_field(
+            'title',
+            'Event name',
+            value=form_data.get('title', ''),
+            type='text',
+            required=true,
+            error=form_errors.get('title'),
+            placeholder='Annual Product Summit'
+          ) }}
 
-        <div class="form-grid-2">
           {{ choice_select_field(
             'event_type',
             'Event type',
@@ -59,137 +96,223 @@
             error=form_errors.get('event_type')
           ) }}
 
-          {{ select_field(
-            'timezone',
-            'Event timezone',
-            timezones,
-            selected=form_data.get('timezone', user.timezone or 'UTC'),
-            required=true,
-            error=form_errors.get('timezone')
-          ) }}
-        </div>
+          <div class="form-grid-2">
+            {{ form_field(
+              'event_date',
+              'Start date',
+              value=form_data.get('event_date', ''),
+              type='date',
+              required=true,
+              error=form_errors.get('event_date')
+            ) }}
 
-        <div class="form-grid-2">
-          {{ form_field(
-            'event_date',
-            'Start date',
-            value=form_data.get('event_date', ''),
-            type='date',
-            required=true,
-            error=form_errors.get('event_date')
-          ) }}
-
-          {{ form_field(
-            'end_date',
-            'End date',
-            value=form_data.get('end_date', ''),
-            type='date',
-            required=false,
-            error=form_errors.get('end_date'),
-            help_text='Optional for single-day events; defaults to start date.'
-          ) }}
-        </div>
-
-        {{ form_field(
-          'location',
-          'Location',
-          value=form_data.get('location', ''),
-          type='text',
-          required=true,
-          error=form_errors.get('location'),
-          placeholder='Grand Ballroom, Austin, TX'
-        ) }}
-
-        <div class="form-grid-2">
-          {{ form_field(
-            'start_time',
-            'Start time',
-            value=form_data.get('start_time', ''),
-            type='time',
-            required=true,
-            error=form_errors.get('start_time')
-          ) }}
+            {{ form_field(
+              'end_date',
+              'End date',
+              value=form_data.get('end_date', ''),
+              type='date',
+              required=false,
+              error=form_errors.get('end_date'),
+              help_text='Optional; for single-day events, defaults to the start date.'
+            ) }}
+          </div>
 
           {{ form_field(
-            'end_time',
-            'End time',
-            value=form_data.get('end_time', ''),
-            type='time',
-            required=false,
-            error=form_errors.get('end_time'),
-            help_text='Leave blank if specifying duration in minutes below.'
-          ) }}
-        </div>
-
-        <div class="form-grid-2">
-          {{ form_field(
-            'duration_minutes',
-            'Or duration (minutes)',
-            value=form_data.get('duration_minutes', ''),
-            type='number',
-            required=false,
-            error=form_errors.get('duration_minutes'),
-            placeholder='180',
-            help_text='Used if end time is blank (15 to 43,200 minutes).',
-            attrs='min="15" max="43200"'
-          ) }}
-
-          {{ form_field(
-            'guest_count',
-            'Expected guest count',
-            value=form_data.get('guest_count', ''),
-            type='number',
-            required=true,
-            error=form_errors.get('guest_count'),
-            placeholder='120',
-            attrs='min="1"'
-          ) }}
-        </div>
-
-        <div class="form-grid-2">
-          {{ form_field(
-            'budget_total',
-            'Total budget',
-            value=form_data.get('budget_total', ''),
-            type='number',
-            required=true,
-            error=form_errors.get('budget_total'),
-            placeholder='5000.00',
-            help_text='Enter a positive amount (2 decimal places).',
-            attrs='step="0.01" min="0.01"'
-          ) }}
-
-          {{ form_field(
-            'currency',
-            'Currency code',
-            value=form_data.get('currency', 'USD'),
+            'location',
+            'Location',
+            value=form_data.get('location', ''),
             type='text',
             required=true,
-            error=form_errors.get('currency'),
-            placeholder='USD',
-            help_text='3-letter currency code (e.g., USD, EUR, INR).',
-            attrs='list="common-currencies" maxlength="3"'
+            error=form_errors.get('location'),
+            placeholder='Grand Ballroom, Austin, TX'
           ) }}
-        </div>
-        <datalist id="common-currencies">
-          <option value="USD">US Dollar (USD)</option>
-          <option value="EUR">Euro (EUR)</option>
-          <option value="GBP">British Pound (GBP)</option>
-          <option value="INR">Indian Rupee (INR)</option>
-          <option value="CAD">Canadian Dollar (CAD)</option>
-          <option value="AUD">Australian Dollar (AUD)</option>
-          <option value="SGD">Singapore Dollar (SGD)</option>
-          <option value="AED">UAE Dirham (AED)</option>
-        </datalist>
 
-        {{ textarea_field(
-          'description',
-          'Description & notes',
-          value=form_data.get('description', ''),
-          required=false,
-          error=form_errors.get('description'),
-          placeholder='Share your occasion goals, theme preferences, or special requirements...'
-        ) }}
+          <div class="form-grid-2">
+            {{ form_field(
+              'guest_count',
+              'Expected guest count',
+              value=form_data.get('guest_count', ''),
+              type='number',
+              required=true,
+              error=form_errors.get('guest_count'),
+              placeholder='120',
+              attrs='min="1"'
+            ) }}
+
+            {{ form_field(
+              'budget_total',
+              'Total budget',
+              value=form_data.get('budget_total', ''),
+              type='number',
+              required=true,
+              error=form_errors.get('budget_total'),
+              placeholder='5000.00',
+              help_text='Enter a positive amount (2 decimal places).',
+              attrs='step="0.01" min="0.01"'
+            ) }}
+          </div>
+
+          {{ textarea_field(
+            'description',
+            'Description & notes',
+            value=form_data.get('description', ''),
+            required=false,
+            error=form_errors.get('description'),
+            placeholder='Share your occasion goals, theme preferences, or special requirements...'
+          ) }}
+        {% else %}
+          {{ form_field(
+            'title',
+            'Event name',
+            value=form_data.get('title', ''),
+            type='text',
+            required=true,
+            error=form_errors.get('title'),
+            placeholder='Annual Product Summit'
+          ) }}
+
+          <div class="form-grid-2">
+            {{ choice_select_field(
+              'event_type',
+              'Event type',
+              event_types,
+              selected=form_data.get('event_type', 'conference'),
+              required=true,
+              error=form_errors.get('event_type')
+            ) }}
+
+            {{ select_field(
+              'timezone',
+              'Event timezone',
+              timezones,
+              selected=form_data.get('timezone', user.timezone or 'UTC'),
+              required=true,
+              error=form_errors.get('timezone')
+            ) }}
+          </div>
+
+          <div class="form-grid-2">
+            {{ form_field(
+              'event_date',
+              'Start date',
+              value=form_data.get('event_date', ''),
+              type='date',
+              required=true,
+              error=form_errors.get('event_date')
+            ) }}
+
+            {{ form_field(
+              'end_date',
+              'End date',
+              value=form_data.get('end_date', ''),
+              type='date',
+              required=false,
+              error=form_errors.get('end_date'),
+              help_text='Optional for single-day events; defaults to start date.'
+            ) }}
+          </div>
+
+          {{ form_field(
+            'location',
+            'Location',
+            value=form_data.get('location', ''),
+            type='text',
+            required=true,
+            error=form_errors.get('location'),
+            placeholder='Grand Ballroom, Austin, TX'
+          ) }}
+
+          <div class="form-grid-2">
+            {{ form_field(
+              'start_time',
+              'Start time',
+              value=form_data.get('start_time', ''),
+              type='time',
+              required=true,
+              error=form_errors.get('start_time')
+            ) }}
+
+            {{ form_field(
+              'end_time',
+              'End time',
+              value=form_data.get('end_time', ''),
+              type='time',
+              required=false,
+              error=form_errors.get('end_time'),
+              help_text='Leave blank if specifying duration in minutes below.'
+            ) }}
+          </div>
+
+          <div class="form-grid-2">
+            {{ form_field(
+              'duration_minutes',
+              'Or duration (minutes)',
+              value=form_data.get('duration_minutes', ''),
+              type='number',
+              required=false,
+              error=form_errors.get('duration_minutes'),
+              placeholder='180',
+              help_text='Used if end time is blank (15 to 43,200 minutes).',
+              attrs='min="15" max="43200"'
+            ) }}
+
+            {{ form_field(
+              'guest_count',
+              'Expected guest count',
+              value=form_data.get('guest_count', ''),
+              type='number',
+              required=true,
+              error=form_errors.get('guest_count'),
+              placeholder='120',
+              attrs='min="1"'
+            ) }}
+          </div>
+
+          <div class="form-grid-2">
+            {{ form_field(
+              'budget_total',
+              'Total budget',
+              value=form_data.get('budget_total', ''),
+              type='number',
+              required=true,
+              error=form_errors.get('budget_total'),
+              placeholder='5000.00',
+              help_text='Enter a positive amount (2 decimal places).',
+              attrs='step="0.01" min="0.01"'
+            ) }}
+
+            {{ form_field(
+              'currency',
+              'Currency code',
+              value=form_data.get('currency', 'USD'),
+              type='text',
+              required=true,
+              error=form_errors.get('currency'),
+              placeholder='USD',
+              help_text='3-letter currency code (e.g., USD, EUR, INR).',
+              attrs='list="common-currencies" maxlength="3"'
+            ) }}
+          </div>
+          <datalist id="common-currencies">
+            <option value="USD">US Dollar (USD)</option>
+            <option value="EUR">Euro (EUR)</option>
+            <option value="GBP">British Pound (GBP)</option>
+            <option value="INR">Indian Rupee (INR)</option>
+            <option value="CAD">Canadian Dollar (CAD)</option>
+            <option value="AUD">Australian Dollar (AUD)</option>
+            <option value="SGD">Singapore Dollar (SGD)</option>
+            <option value="AED">UAE Dirham (AED)</option>
+          </datalist>
+
+          {{ textarea_field(
+            'description',
+            'Description & notes',
+            value=form_data.get('description', ''),
+            required=false,
+            error=form_errors.get('description'),
+            placeholder='Share your occasion goals, theme preferences, or special requirements...'
+          ) }}
+        {% endif %}
 
         <div class="event-actions-row">
           {% if is_edit %}

@@ -1,11 +1,12 @@
-"""Authentication, registration, and profile management business logic."""
+"""Authentication, registration, and profile management business logic (MongoDB)."""
 
 from __future__ import annotations
 
-from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from datetime import datetime, timezone
 
-from app.extensions import db
+from pymongo.errors import DuplicateKeyError
+
+from app.db.mongo import get_mongo_db
 from app.models.user import User
 from app.schemas.auth import (
     LoginInput,
@@ -33,11 +34,10 @@ class InvalidCredentialsError(AuthError):
 
 
 def register_user(payload: RegisterInput) -> User:
-    """Create a new user with an Argon2id hashed password inside a transaction."""
+    """Create a new user with an Argon2id hashed password."""
+    db = get_mongo_db()
     normalized_email = payload.email.lower()
-    existing = db.session.scalar(
-        select(User).where(func.lower(User.email) == normalized_email)
-    )
+    existing = db["users"].find_one({"email_lower": normalized_email})
     if existing is not None:
         raise DuplicateEmailError(
             "Unable to complete registration. An account with this email may already exist."
@@ -52,10 +52,8 @@ def register_user(payload: RegisterInput) -> User:
     )
 
     try:
-        db.session.add(user)
-        db.session.commit()
-    except IntegrityError as exc:
-        db.session.rollback()
+        db["users"].insert_one(user.to_doc())
+    except DuplicateKeyError as exc:
         raise DuplicateEmailError(
             "Unable to complete registration. An account with this email may already exist."
         ) from exc
@@ -65,15 +63,15 @@ def register_user(payload: RegisterInput) -> User:
 
 def authenticate_user(payload: LoginInput) -> User:
     """Authenticate a user without leaking account existence or timing differences."""
+    db = get_mongo_db()
     normalized_email = payload.email.lower()
-    user = db.session.scalar(
-        select(User).where(func.lower(User.email) == normalized_email)
-    )
+    doc = db["users"].find_one({"email_lower": normalized_email})
 
-    if user is None:
+    if doc is None:
         verify_timing_safe_dummy(payload.password)
         raise InvalidCredentialsError("Invalid email or password.")
 
+    user = User.from_doc(doc)
     if not verify_password(user.password_hash, payload.password) or not user.is_active:
         raise InvalidCredentialsError("Invalid email or password.")
 
@@ -82,9 +80,14 @@ def authenticate_user(payload: LoginInput) -> User:
 
 def update_user_profile(user: User, payload: ProfileUpdateInput) -> User:
     """Update authenticated user's non-credential profile fields."""
+    now = datetime.now(timezone.utc)
     user.full_name = payload.full_name
     user.timezone = payload.timezone
-    db.session.commit()
+    user.updated_at = now
+    get_mongo_db()["users"].update_one(
+        {"id": str(user.id)},
+        {"$set": {"full_name": user.full_name, "timezone": user.timezone, "updated_at": now}},
+    )
     return user
 
 
@@ -93,5 +96,11 @@ def change_user_password(user: User, payload: PasswordChangeInput) -> None:
     if not verify_password(user.password_hash, payload.current_password):
         raise InvalidCredentialsError("Current password is incorrect.")
 
-    user.password_hash = hash_password(payload.new_password)
-    db.session.commit()
+    now = datetime.now(timezone.utc)
+    new_hash = hash_password(payload.new_password)
+    user.password_hash = new_hash
+    user.updated_at = now
+    get_mongo_db()["users"].update_one(
+        {"id": str(user.id)},
+        {"$set": {"password_hash": new_hash, "updated_at": now}},
+    )

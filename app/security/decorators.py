@@ -1,4 +1,4 @@
-"""Session loading and route protection decorators."""
+"""Session loading and route protection decorators (MongoDB)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from urllib.parse import urljoin, urlparse
 
 from flask import flash, g, redirect, request, session, url_for
 
+from app.db.mongo import get_mongo_db
 from app.errors import json_error, wants_json_response
-from app.extensions import db
 from app.models.user import User
 
 
@@ -45,8 +45,13 @@ def load_current_user() -> User | None:
         session.clear()
         return None
 
-    user = db.session.get(User, user_uuid)
-    if user is None or not user.is_active:
+    doc = get_mongo_db()["users"].find_one({"id": str(user_uuid)})
+    if doc is None:
+        session.clear()
+        return None
+
+    user = User.from_doc(doc)
+    if not user.is_active:
         session.clear()
         return None
 

@@ -43,11 +43,40 @@ class AIError(Exception):
         *,
         user_message: str | None = None,
         raw_excerpt: str | None = None,
+        status_code: int | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        api_key_slot: str | None = None,
+        finish_reason: str | None = None,
+        fallback_used: bool = False,
+        retry_count: int = 0,
+        configured_max_tokens: int | None = None,
     ) -> None:
         safe_message = redact_sensitive_text(message)
         super().__init__(safe_message)
         self.user_message = redact_sensitive_text(user_message or safe_message)
         self.raw_excerpt = redact_sensitive_text(raw_excerpt) if raw_excerpt else None
+        self.status_code = status_code
+        self.provider = provider
+        self.model = model
+        self.api_key_slot = api_key_slot
+        self.finish_reason = finish_reason
+        self.fallback_used = fallback_used
+        self.retry_count = retry_count
+        self.configured_max_tokens = configured_max_tokens
+
+
+def strip_json_fences(raw_text: str) -> str:
+    """Strip optional markdown code fences (e.g. ```json ... ```) around JSON."""
+    text = (raw_text or "").strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].lstrip().startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    return text
 
 
 class AIConfigurationError(AIError):
@@ -80,8 +109,14 @@ class AIRateLimitError(AIError):
         user_message: str | None = None,
         retry_after_seconds: float | None = None,
         raw_excerpt: str | None = None,
+        status_code: int | None = None,
     ) -> None:
-        super().__init__(message, user_message=user_message, raw_excerpt=raw_excerpt)
+        super().__init__(
+            message,
+            user_message=user_message,
+            raw_excerpt=raw_excerpt,
+            status_code=status_code,
+        )
         self.retry_after_seconds = retry_after_seconds
 
 
@@ -104,9 +139,43 @@ class AIProviderError(AIError):
         user_message: str | None = None,
         retryable: bool = False,
         raw_excerpt: str | None = None,
+        status_code: int | None = None,
     ) -> None:
-        super().__init__(message, user_message=user_message, raw_excerpt=raw_excerpt)
+        super().__init__(
+            message,
+            user_message=user_message,
+            raw_excerpt=raw_excerpt,
+            status_code=status_code,
+        )
         self.retryable = retryable
+
+
+class AIModelUnavailableError(AIProviderError):
+    """Raised when a specific model is unavailable for a credential (e.g. HTTP 404)."""
+
+    error_category = "api_error"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        user_message: str | None = None,
+        raw_excerpt: str | None = None,
+        status_code: int | None = 404,
+        provider: str | None = None,
+        model: str | None = None,
+        api_key_slot: str | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            user_message=user_message,
+            retryable=True,
+            raw_excerpt=raw_excerpt,
+            status_code=status_code,
+        )
+        self.provider = provider
+        self.model = model
+        self.api_key_slot = api_key_slot
 
 
 class AIValidationError(AIError):
@@ -120,14 +189,30 @@ class AIValidationError(AIError):
         *,
         user_message: str | None = None,
         raw_excerpt: str | None = None,
-        prompt_tokens: int = 0,
-        completion_tokens: int = 0,
-        total_tokens: int = 0,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
+        total_tokens: int | None = None,
+        status_code: int | None = None,
+        provider: str | None = None,
+        model: str | None = None,
+        api_key_slot: str | None = None,
+        finish_reason: str | None = None,
+        configured_max_tokens: int | None = None,
     ) -> None:
-        super().__init__(message, user_message=user_message, raw_excerpt=raw_excerpt)
-        self.prompt_tokens = max(0, int(prompt_tokens))
-        self.completion_tokens = max(0, int(completion_tokens))
-        self.total_tokens = max(0, int(total_tokens))
+        super().__init__(
+            message,
+            user_message=user_message,
+            raw_excerpt=raw_excerpt,
+            status_code=status_code,
+            provider=provider,
+            model=model,
+            api_key_slot=api_key_slot,
+            finish_reason=finish_reason,
+            configured_max_tokens=configured_max_tokens,
+        )
+        self.prompt_tokens = max(0, int(prompt_tokens)) if prompt_tokens is not None else None
+        self.completion_tokens = max(0, int(completion_tokens)) if completion_tokens is not None else None
+        self.total_tokens = max(0, int(total_tokens)) if total_tokens is not None else None
 
 
 class AITokenLimitError(AIValidationError):
@@ -141,15 +226,20 @@ class AIInvocationResult(Generic[SchemaT]):
     """Validated structured response and operational metrics from a single agent call."""
 
     parsed: SchemaT
-    prompt_tokens: int
-    completion_tokens: int
-    total_tokens: int
+    prompt_tokens: int | None
+    completion_tokens: int | None
+    total_tokens: int | None
     latency_ms: int
     model: str
     raw_excerpt: str
     attempts: int
     rate_limit_remaining_tokens: int | None = None
     rate_limit_reset_seconds: float | None = None
+    provider: str = ""
+    api_key_slot: str = ""
+    finish_reason: str | None = None
+    fallback_used: bool = False
+    configured_max_tokens: int | None = None
 
 
 def parse_duration_seconds(raw_value: Any) -> float | None:
@@ -303,16 +393,18 @@ def build_strict_json_schema(schema_cls: type[BaseModel]) -> dict[str, Any]:
     return _enforce_strict_schema_node(schema_cls.model_json_schema())
 
 
-def _extract_usage_counts(response: Any) -> tuple[int, int, int]:
+def _extract_usage_counts(response: Any) -> tuple[int | None, int | None, int | None]:
     usage = getattr(response, "usage", None)
     if usage is None:
-        return 0, 0, 0
-    prompt_tokens = max(0, int(getattr(usage, "prompt_tokens", 0) or 0))
-    completion_tokens = max(0, int(getattr(usage, "completion_tokens", 0) or 0))
-    total_tokens = max(
-        0,
-        int(getattr(usage, "total_tokens", 0) or (prompt_tokens + completion_tokens)),
-    )
+        return None, None, None
+    raw_pt = getattr(usage, "prompt_tokens", None)
+    raw_ct = getattr(usage, "completion_tokens", None)
+    raw_tt = getattr(usage, "total_tokens", None)
+    if raw_pt is None and raw_ct is None and raw_tt is None:
+        return None, None, None
+    prompt_tokens = max(0, int(raw_pt or 0))
+    completion_tokens = max(0, int(raw_ct or 0))
+    total_tokens = max(0, int(raw_tt if raw_tt is not None else (prompt_tokens + completion_tokens)))
     return prompt_tokens, completion_tokens, total_tokens
 
 
@@ -485,6 +577,15 @@ class GroqClient:
                                 "Increase the agent completion token limit or retry."
                             ),
                             raw_excerpt=excerpt,
+                            prompt_tokens=None,
+                            completion_tokens=None,
+                            total_tokens=None,
+                            status_code=400,
+                            provider="groq",
+                            model=self.model,
+                            api_key_slot=api_key_slot,
+                            finish_reason="length",
+                            configured_max_tokens=completion_cap,
                         ) from exc
                     raise AIValidationError(
                         f"Groq json_validate_failed for {schema_name}: {exc}",
@@ -611,7 +712,7 @@ class GroqClient:
                     )
 
                 try:
-                    decoded = json.loads(raw_content)
+                    decoded = json.loads(strip_json_fences(raw_content))
                 except json.JSONDecodeError as exc:
                     raise AIValidationError(
                         f"Malformed JSON from {schema_name}: {exc}",
@@ -661,6 +762,10 @@ class GroqClient:
                     attempts=attempt,
                     rate_limit_remaining_tokens=remaining_tokens,
                     rate_limit_reset_seconds=reset_seconds,
+                    provider="groq",
+                    api_key_slot=api_key_slot,
+                    finish_reason=str(finish_reason) if finish_reason else None,
+                    configured_max_tokens=completion_cap,
                 )
 
             if attempt < total_attempts:

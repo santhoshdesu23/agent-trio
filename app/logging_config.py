@@ -12,23 +12,27 @@ from flask import has_request_context, request
 
 
 _SENSITIVE_PATTERN = re.compile(
-    r"(password|passwd|secret|token|authorization|cookie|csrf|api_key|groq_api_key(?:_[123])?)\s*[:=]\s*[^\s,;]+",
+    r"(password|passwd|secret|token|authorization|cookie|csrf|api_key|groq_api_key(?:_[123])?|gemini_api_key(?:_[123])?|mongodb_uri)\s*[:=]\s*[^\s,;]+",
     re.IGNORECASE,
 )
 _QUOTED_SENSITIVE_PATTERN = re.compile(
-    r'(["\'])(password|passwd|secret|token|authorization|cookie|csrf|api_key|groq_api_key(?:_[123])?)\1\s*:\s*(["\'])(?:(?!\3).)*\3',
+    r'(["\'])(password|passwd|secret|token|authorization|cookie|csrf|api_key|groq_api_key(?:_[123])?|gemini_api_key(?:_[123])?|mongodb_uri)\1\s*:\s*(["\'])(?:(?!\3).)*\3',
     re.IGNORECASE,
 )
 _BEARER_PATTERN = re.compile(r"\bBearer\s+[^\s,;\"']+", re.IGNORECASE)
 _GROQ_KEY_PATTERN = re.compile(r"gsk_[A-Za-z0-9_-]+")
+_GEMINI_KEY_PATTERN = re.compile(r"AIza[A-Za-z0-9_-]+")
+_MONGO_URI_CRED_PATTERN = re.compile(r"(mongodb(?:\+srv)?://[^:/@\s]+:)[^@\s]+(@)", re.IGNORECASE)
 
 
 def redact_sensitive_text(message: str) -> str:
-    """Mask credential-like key/value pairs, Bearer tokens, and Groq API keys."""
+    """Mask credential-like key/value pairs, Bearer tokens, MongoDB passwords, and AI keys."""
     cleaned = _QUOTED_SENSITIVE_PATTERN.sub(r'\1\2\1: \3[REDACTED]\3', message)
     cleaned = _BEARER_PATTERN.sub("Bearer [REDACTED]", cleaned)
     cleaned = _SENSITIVE_PATTERN.sub(r"\1=[REDACTED]", cleaned)
-    return _GROQ_KEY_PATTERN.sub("gsk_[REDACTED]", cleaned)
+    cleaned = _MONGO_URI_CRED_PATTERN.sub(r"\1[REDACTED]\2", cleaned)
+    cleaned = _GROQ_KEY_PATTERN.sub("gsk_[REDACTED]", cleaned)
+    return _GEMINI_KEY_PATTERN.sub("AIza[REDACTED]", cleaned)
 
 
 class StructuredLogFormatter(logging.Formatter):

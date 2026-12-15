@@ -1955,6 +1955,224 @@ svg {
   font-variant-numeric: tabular-nums;
 }
 
+.ai-correction-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  margin-bottom: var(--space-4);
+}
+
+.ai-correction-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ai-correction-feedback {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--color-text-muted);
+}
+
+.event-prefill-panel {
+  padding: 1rem;
+  margin-bottom: var(--space-5);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+}
+
+.event-prefill-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.event-prefill-title {
+  margin: 0 0 0.2rem;
+  font-size: 0.98rem;
+}
+
+.event-prefill-subtitle {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--color-text-muted);
+}
+
+.event-prefill-input-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.event-prefill-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.event-prefill-status {
+  margin-top: var(--space-3);
+}
+
+.event-prefill-summary {
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  font-size: 0.84rem;
+}
+
+.event-prefill-summary p {
+  margin: 0 0 0.35rem;
+}
+
+.event-prefill-notes {
+  margin: 0.35rem 0 0;
+  padding-left: 1.2rem;
+  color: var(--color-warning);
+}
+
+.workspace-toolbar,
+.workspace-checklist-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.workspace-checklist-stats {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.workspace-budget-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.workspace-inline-form {
+  padding: 1rem;
+  margin-bottom: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+}
+
+.workspace-inline-form h4 {
+  margin: 0 0 0.75rem;
+}
+
+.workspace-form-actions,
+.workspace-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.workspace-form-actions {
+  justify-content: flex-end;
+  margin-top: var(--space-3);
+}
+
+.workspace-row-conflict {
+  background: var(--color-error-bg, rgba(180, 35, 24, 0.06));
+}
+
+.workspace-alert {
+  margin-bottom: var(--space-3);
+}
+
+.btn-xs {
+  padding: 0.22rem 0.5rem;
+  font-size: 0.76rem;
+  min-height: 1.7rem;
+}
+
+.assistant-shell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.assistant-messages {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-height: 420px;
+  overflow-y: auto;
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+}
+
+.assistant-msg {
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.assistant-msg--user {
+  border-left: 3px solid var(--brand-bordeaux);
+}
+
+.assistant-msg--ai {
+  border-left: 3px solid var(--brand-green);
+}
+
+.assistant-msg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: 0.35rem;
+}
+
+.assistant-msg-body {
+  margin: 0 0 0.35rem;
+  white-space: pre-wrap;
+}
+
+.assistant-proposal-box {
+  margin-top: 0.5rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.assistant-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.assistant-compose {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.assistant-compose .form-input {
+  flex: 1;
+}
+
 .ai-version-picker {
   display: flex;
   align-items: center;

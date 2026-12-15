@@ -1,4 +1,4 @@
-"""Environment-based application configuration and startup validation."""
+"""Environment-based application configuration and startup validation (MongoDB + Gemini/Groq)."""
 
 from __future__ import annotations
 
@@ -24,11 +24,13 @@ class BaseConfig:
     """Shared base configuration across all environments."""
 
     SECRET_KEY: str = ""
-    SQLALCHEMY_DATABASE_URI: str = ""
-    SQLALCHEMY_TRACK_MODIFICATIONS: bool = False
-    SQLALCHEMY_ENGINE_OPTIONS: dict[str, Any] = {
-        "pool_pre_ping": True,
-    }
+
+    # MongoDB Configuration
+    MONGODB_URI: str = ""
+    MONGODB_DATABASE: str = "agent_trio"
+    MONGODB_CONNECT_TIMEOUT_MS: int = 5000
+    MONGODB_SERVER_SELECTION_TIMEOUT_MS: int = 5000
+    MONGODB_MAX_POOL_SIZE: int = 50
 
     # Security & Session Cookie Defaults
     SESSION_COOKIE_NAME: str = "agent_trio_session"
@@ -39,26 +41,45 @@ class BaseConfig:
     WTF_CSRF_ENABLED: bool = True
     WTF_CSRF_TIME_LIMIT: int = 3600
 
-    # Login Rate Limiting (requests per window)
+    # Rate Limiting
     LOGIN_RATE_LIMIT_MAX_ATTEMPTS: int = 5
     LOGIN_RATE_LIMIT_WINDOW_SECONDS: int = 300
+    ASSISTANT_RATE_LIMIT_MAX: int = 20
+    ASSISTANT_RATE_LIMIT_WINDOW_SECONDS: int = 60
+
+    # Event Defaults
+    DEFAULT_EVENT_CURRENCY: str = "INR"
+    DEFAULT_EVENT_TIMEZONE: str = "UTC"
 
     # Logging
     LOG_LEVEL: str = "INFO"
 
-    # AI Integration (Phase 3 — Groq)
-    AI_PROVIDER: str = "groq"
+    # AI Integration (Gemini primary + Groq fallback shared key pools)
+    AI_PROVIDER: str = "auto"
+    AI_PRIMARY_PROVIDER: str = "gemini"
+    AI_FALLBACK_PROVIDER: str = "groq"
+
+    GEMINI_API_KEY: str = ""
+    GEMINI_API_KEY_1: str = ""
+    GEMINI_API_KEY_2: str = ""
+    GEMINI_API_KEY_3: str = ""
+    GEMINI_MODEL: str = "gemini-2.5-flash"
+
+    GROQ_API_KEY: str = ""
     GROQ_API_KEY_1: str = ""
     GROQ_API_KEY_2: str = ""
     GROQ_API_KEY_3: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
+
     GROQ_TIMEOUT: float = 60.0
     GROQ_MAX_RETRIES: int = 3
     GROQ_MAX_RETRY_WAIT: float = 25.0
     GROQ_MAX_COMPLETION_TOKENS: int = 4096
     GROQ_MAX_TOKENS_MASTERMIND: int = 2400
     GROQ_MAX_TOKENS_WORKHORSE: int = 4500
-    GROQ_MAX_TOKENS_DEVILS_ADVOCATE: int = 2600
+    GROQ_MAX_TOKENS_DEVILS_ADVOCATE: int = 4096
+    AI_MAX_CORRECTION_ATTEMPTS: int = 3
+    AI_QUOTA_COOLDOWN_SECONDS: float = 300.0
 
     @classmethod
     def validate(cls, config_mapping: dict[str, Any]) -> None:
@@ -69,9 +90,13 @@ class BaseConfig:
         if not secret_key or secret_key in PLACEHOLDER_SECRETS:
             missing.append("SECRET_KEY (must be a strong, non-placeholder value)")
 
-        db_uri = (config_mapping.get("SQLALCHEMY_DATABASE_URI") or "").strip()
-        if not db_uri:
-            missing.append("DATABASE_URL")
+        mongo_uri = (config_mapping.get("MONGODB_URI") or "").strip()
+        if not mongo_uri and config_mapping.get("MONGO_CLIENT_OVERRIDE") is None:
+            missing.append("MONGODB_URI")
+        elif mongo_uri and not (
+            mongo_uri.startswith("mongodb://") or mongo_uri.startswith("mongodb+srv://")
+        ):
+            missing.append("MONGODB_URI (must start with mongodb:// or mongodb+srv://)")
 
         if missing:
             raise ConfigurationError(
@@ -124,16 +149,6 @@ CONFIG_BY_ENV: dict[str, type[BaseConfig]] = {
     "testing": TestingConfig,
     "production": ProductionConfig,
 }
-
-
-def normalize_database_url(raw_url: str) -> str:
-    """Normalize PostgreSQL URLs to the psycopg3 SQLAlchemy dialect."""
-    cleaned = (raw_url or "").strip()
-    if cleaned.startswith("postgres://"):
-        return "postgresql+psycopg://" + cleaned[len("postgres://") :]
-    if cleaned.startswith("postgresql://"):
-        return "postgresql+psycopg://" + cleaned[len("postgresql://") :]
-    return cleaned
 
 
 def resolve_config_class(env_name: str | None = None) -> type[BaseConfig]:

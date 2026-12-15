@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
-
-from app.extensions import db
+from app.db.mongo import get_mongo_db
 from app.models.user import User
 from app.security.passwords import hash_password, verify_password
 
@@ -43,8 +41,9 @@ def test_registration_creates_user_with_hashed_password_and_session(app, client,
     assert "password" not in data
 
     with app.app_context():
-        user = db.session.scalar(select(User))
-        assert user is not None
+        doc = get_mongo_db()["users"].find_one()
+        assert doc is not None
+        user = User.from_doc(doc)
         assert user.email == "alex.morgan@example.com"
         assert user.password_hash.startswith("$argon2")
         assert user.password_hash != "StrongPass123"
@@ -66,7 +65,7 @@ def test_duplicate_email_registration_rejected_case_insensitively(app, client, c
     assert second.get_json()["error"]["code"] == "REGISTRATION_CONFLICT"
 
     with app.app_context():
-        users = db.session.scalars(select(User)).all()
+        users = list(get_mongo_db()["users"].find())
         assert len(users) == 1
 
 

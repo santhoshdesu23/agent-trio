@@ -7,9 +7,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
-from sqlalchemy.exc import IntegrityError
 
-from app.extensions import db
 from app.models.event import Event
 from tests.conftest import extract_csrf_token
 
@@ -281,56 +279,47 @@ def test_event_database_check_constraints_enforced(app, client):
     now = datetime.now(timezone.utc) + timedelta(days=5)
 
     with app.app_context():
-        # end_at <= start_at rejected by DB constraint
-        bad_time = Event(
-            owner_user_id=owner_uuid,
-            title="Bad Time",
-            event_type="conference",
-            start_at=now,
-            end_at=now - timedelta(hours=1),
-            timezone="UTC",
-            location="Room 1",
-            guest_count=10,
-            budget_total=Decimal("500.00"),
-        )
-        db.session.add(bad_time)
-        with pytest.raises(IntegrityError):
-            db.session.commit()
-        db.session.rollback()
+        # end_at <= start_at rejected by model validation
+        with pytest.raises(ValueError):
+            Event(
+                owner_user_id=owner_uuid,
+                title="Bad Time",
+                event_type="conference",
+                start_at=now,
+                end_at=now - timedelta(hours=1),
+                timezone="UTC",
+                location="Room 1",
+                guest_count=10,
+                budget_total=Decimal("500.00"),
+            )
 
-        # guest_count <= 0 rejected by DB constraint
-        bad_guests = Event(
-            owner_user_id=owner_uuid,
-            title="Bad Guests",
-            event_type="conference",
-            start_at=now,
-            end_at=now + timedelta(hours=2),
-            timezone="UTC",
-            location="Room 1",
-            guest_count=0,
-            budget_total=Decimal("500.00"),
-        )
-        db.session.add(bad_guests)
-        with pytest.raises(IntegrityError):
-            db.session.commit()
-        db.session.rollback()
+        # guest_count <= 0 rejected by model validation
+        with pytest.raises(ValueError):
+            Event(
+                owner_user_id=owner_uuid,
+                title="Bad Guests",
+                event_type="conference",
+                start_at=now,
+                end_at=now + timedelta(hours=2),
+                timezone="UTC",
+                location="Room 1",
+                guest_count=0,
+                budget_total=Decimal("500.00"),
+            )
 
-        # budget_total <= 0 rejected by DB constraint
-        bad_budget = Event(
-            owner_user_id=owner_uuid,
-            title="Bad Budget",
-            event_type="conference",
-            start_at=now,
-            end_at=now + timedelta(hours=2),
-            timezone="UTC",
-            location="Room 1",
-            guest_count=10,
-            budget_total=Decimal("0.00"),
-        )
-        db.session.add(bad_budget)
-        with pytest.raises(IntegrityError):
-            db.session.commit()
-        db.session.rollback()
+        # budget_total <= 0 rejected by model validation
+        with pytest.raises(ValueError):
+            Event(
+                owner_user_id=owner_uuid,
+                title="Bad Budget",
+                event_type="conference",
+                start_at=now,
+                end_at=now + timedelta(hours=2),
+                timezone="UTC",
+                location="Room 1",
+                guest_count=10,
+                budget_total=Decimal("0.00"),
+            )
 
 
 def test_html_event_crud_workflow(client):
@@ -491,8 +480,8 @@ def test_past_event_can_be_edited_while_new_past_event_is_rejected(app, client):
             budget_total=Decimal("800.00"),
             currency="USD",
         )
-        db.session.add(past_event)
-        db.session.commit()
+        from app.db.mongo import get_mongo_db
+        get_mongo_db()["events"].insert_one(past_event.to_doc())
         past_id = str(past_event.id)
 
     # PATCH on past event succeeds

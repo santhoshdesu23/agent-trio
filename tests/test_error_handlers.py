@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import os
-
+import mongomock
 from werkzeug.exceptions import Forbidden, InternalServerError
 
 from app import create_app
-from tests.conftest import DEFAULT_TEST_DB_URL
 
 
 def test_404_error_html_and_json(client):
@@ -29,7 +27,8 @@ def test_403_and_500_error_handlers_do_not_leak_stack_traces():
             "TESTING": False,
             "PROPAGATE_EXCEPTIONS": False,
             "SECRET_KEY": "test-suite-cryptographic-secret-key-at-least-32-chars",
-            "SQLALCHEMY_DATABASE_URI": os.getenv("TEST_DATABASE_URL", DEFAULT_TEST_DB_URL),
+            "MONGODB_URI": "mongodb://127.0.0.1:27017/agent_trio_test",
+            "MONGO_CLIENT_OVERRIDE": mongomock.MongoClient(tz_aware=True),
         }
     )
 

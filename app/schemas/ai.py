@@ -234,6 +234,7 @@ class DevilsAdvocateIssue(BaseModel):
     title: str = Field(min_length=3, max_length=180)
     explanation: str = Field(min_length=10, max_length=1000)
     recommended_correction: str = Field(min_length=5, max_length=800)
+    requires_correction: bool = Field(default=False)
 
     @field_validator("code", "title", "explanation", "recommended_correction", mode="before")
     @classmethod
@@ -255,6 +256,7 @@ class DevilsAdvocateOutput(BaseModel):
     overall_assessment: str = Field(min_length=20, max_length=3000)
     identified_issues: list[DevilsAdvocateIssue] = Field(default_factory=list, max_length=50)
     recommended_corrections: list[str] = Field(default_factory=list, max_length=50)
+    non_blocking_suggestions: list[str] = Field(default_factory=list, max_length=30)
     unresolved_assumptions: list[str] = Field(default_factory=list, max_length=30)
 
     @field_validator("overall_assessment", mode="before")
@@ -264,6 +266,7 @@ class DevilsAdvocateOutput(BaseModel):
 
     @field_validator(
         "recommended_corrections",
+        "non_blocking_suggestions",
         "unresolved_assumptions",
         mode="before",
     )

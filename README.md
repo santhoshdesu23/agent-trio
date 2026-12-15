@@ -39,14 +39,14 @@ Planning an event requires coordinating budgets, schedules, venues, guest counts
 
 ## 2. Key Features
 
-### Implemented (Phases 1–3)
+### Implemented (Phases 1–3 + Phase 4 Correction Loop)
 - **Authentication & Security:** User registration, sign-in/sign-out, profile/timezone settings, password updates, Argon2id password hashing, CSRF protection, and login rate limiting.
 - **Public Landing & Trust Pages:** Homepage (`/`) with interactive planning preview tabs plus `/terms`, `/privacy`, `/cookies`, `/security`, `/faq`, and `/roadmap`.
 - **Event Management & Dashboard:** Full Event CRUD across UI and REST APIs (`/api/events`, `/api/v1/events`), currency-grouped dashboard budget totals, multi-day timezone preservation, and confirmed delete modals.
-- **Groq Three-Agent Workflow & AI Planning Studio:** Sequential orchestration (`Mastermind` → `Workhorse` → `Devil's Advocate`) with per-agent API keys (`GROQ_API_KEY_1..3`), strict Pydantic validation, header-aware rate-limit backoff and pacing, completion-token truncation handling, deterministic planning checks (`app/services/planning_checks.py`), versioned draft `EventPlan` history, and an interactive Studio UI on `/events/<event_id>`.
+- **Groq Three-Agent Workflow, Bounded Correction Loop & AI Planning Studio:** Sequential orchestration (`Mastermind` → `Workhorse` → `Devil's Advocate`) with per-agent API keys (`GROQ_API_KEY_1..3`), strict Pydantic validation, header-aware rate-limit backoff and pacing, completion-token truncation handling, deterministic planning checks (`app/services/planning_checks.py`), a bounded **≤3-attempt correction loop** (`AI_MAX_CORRECTION_ATTEMPTS=3`), versioned draft `EventPlan` history, and an interactive Studio UI on `/events/<event_id>` showing attempt progress (`1/3`–`3/3`), feedback summaries, and resolved vs unresolved issues.
 
-### Planned (Phases 4–8 — Not Yet Implemented)
-- Full Phase 4 bounded (≤3 attempt) AI auto-correction loop and normalized relational `schedule_items` / `budget_items` / `tasks` / `review_issues` tables with inline editing and Chart.js charts.
+### Planned (Remaining Phases 4–8 — Not Yet Implemented)
+- Normalized relational `schedule_items` / `budget_items` / `tasks` / `review_issues` tables with inline editing, version comparison, and Chart.js charts.
 - Team/organization workspaces with Owner/Admin/Member RBAC.
 - Background task queue (Redis/worker), PDF export, notifications, and email/OTP verification.
 
@@ -64,21 +64,24 @@ Event Record (PostgreSQL)
 [1] Mastermind (GROQ_API_KEY_1) ──► Strategy, task categories, dependencies, assumptions
         │
         ▼
-[2] Workhorse  (GROQ_API_KEY_2) ──► Schedule, AI-estimated budget, checklist, resources
+┌──► [2] Workhorse (GROQ_API_KEY_2) ──► Schedule, AI-estimated budget, checklist, resources
+│       │
+│       ▼
+│   [3] Devil's Advocate (GROQ_API_KEY_3) ──► Critical review, severity-ranked issues
+│       │
+│       ▼
+│   Pydantic Validation + Deterministic Checks (planning_checks.py)
+│       │
+│       └──[Actionable issues & attempts < 3]──► Send structured feedback to Workhorse
         │
-        ▼
-[3] Devil's Advocate (GROQ_API_KEY_3) ──► Critical review, severity-ranked issues, open assumptions
-        │
-        ▼
-Pydantic Validation + Deterministic Checks (planning_checks.py)
-        │
-        ▼
-Versioned Draft EventPlan (ai_verified=false) + Audit Logs (PostgreSQL)
+        ▼ [0 actionable issues OR 3 attempts reached]
+Versioned Draft EventPlan (status='needs_review'|'draft', ai_verified=false) + Audit Logs
 ```
 
-- **Mastermind (`mastermind_v1`):** Analyzes event type, guest count, duration, location, and budget; defines prioritized categories summing near `100%` target share plus instructions for Workhorse.
-- **Workhorse (`workhorse_v1`):** Generates event-day schedule blocks, pre-event checklist tasks, resource requirements, and category budget allocations where `price_source` is strictly enforced to `"ai_estimate"`.
-- **Devil's Advocate (`devils_advocate_v1`):** Audits both outputs for budget gaps, tight transitions, missing buffers, and capacity risks. `backend_validation_required` is always `True`, and `"approved"` review status is disallowed by schema.
+- **Mastermind (`mastermind_v1`):** Runs once per workflow; analyzes event type, guest count, duration, location, and budget; defines prioritized categories summing near `100%` target share plus instructions for Workhorse.
+- **Workhorse (`workhorse_v2`):** Generates event-day schedule blocks, pre-event checklist tasks, resource requirements, and category budget allocations (`price_source="ai_estimate"`). On correction attempts (`1/3`–`3/3`), preserves valid existing items and revises only affected elements from structured feedback.
+- **Devil's Advocate (`devils_advocate_v2`):** Audits both outputs, distinguishing `critical`/`high` actionable issues from `medium`/`low` warnings and `non_blocking_suggestions`. `backend_validation_required` is always `True`, and `"approved"` review status is disallowed by schema.
+- **Safety Cap (Max 3 Correction Attempts):** The loop stops immediately when zero actionable issues remain, or after at most 3 correction attempts (`AI_MAX_CORRECTION_ATTEMPTS`), saving unresolved plans as `needs_review` with `ai_verified=False`.
 
 ---
 
