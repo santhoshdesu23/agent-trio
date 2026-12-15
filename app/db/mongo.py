@@ -89,94 +89,105 @@ class MongoManager:
     def ensure_indexes(self) -> None:
         """Create required unique and compound indexes across all Agent Trio collections."""
         database = self.db
-        try:
-            existing = database["event_assistant_messages"].index_information()
-            if "ix_assistant_msgs_event_user_created" in existing:
-                return
-        except PyMongoError:
-            pass
+
+        def _existing_names(collection_name: str) -> set[str]:
+            try:
+                return set(database[collection_name].index_information().keys())
+            except PyMongoError:
+                return set()
+
+        def _ensure_standard(
+            collection_name: str,
+            specs: list[tuple[list[tuple[str, int]], str, bool]],
+        ) -> None:
+            existing = _existing_names(collection_name)
+            col = database[collection_name]
+            for keys, name, unique in specs:
+                if name not in existing:
+                    col.create_index(keys, unique=unique, name=name)
 
         # 1. users
-        database["users"].create_index([("id", ASCENDING)], unique=True, name="uq_users_id")
-        database["users"].create_index([("email_lower", ASCENDING)], unique=True, name="uq_users_email_lower")
+        _ensure_standard(
+            "users",
+            [
+                ([("id", ASCENDING)], "uq_users_id", True),
+                ([("email_lower", ASCENDING)], "uq_users_email_lower", True),
+            ],
+        )
 
         # 2. events
-        database["events"].create_index([("id", ASCENDING)], unique=True, name="uq_events_id")
-        database["events"].create_index(
-            [("owner_user_id", ASCENDING), ("start_at", ASCENDING)],
-            name="ix_events_owner_start",
-        )
-        database["events"].create_index(
-            [("owner_user_id", ASCENDING), ("title_lower", ASCENDING), ("start_at", ASCENDING)],
-            unique=True,
-            name="uq_events_owner_title_start",
+        _ensure_standard(
+            "events",
+            [
+                ([("id", ASCENDING)], "uq_events_id", True),
+                ([("owner_user_id", ASCENDING), ("start_at", ASCENDING)], "ix_events_owner_start", False),
+                ([("owner_user_id", ASCENDING), ("title_lower", ASCENDING), ("start_at", ASCENDING)], "uq_events_owner_title_start", True),
+            ],
         )
 
         # 3. event_plans
-        database["event_plans"].create_index([("id", ASCENDING)], unique=True, name="uq_event_plans_id")
-        database["event_plans"].create_index(
-            [("event_id", ASCENDING), ("version_number", DESCENDING)],
-            unique=True,
-            name="uq_event_plans_event_version",
+        _ensure_standard(
+            "event_plans",
+            [
+                ([("id", ASCENDING)], "uq_event_plans_id", True),
+                ([("event_id", ASCENDING), ("version_number", DESCENDING)], "uq_event_plans_event_version", True),
+            ],
         )
-        _create_partial_index_safe(
-            database["event_plans"],
-            [("event_id", ASCENDING)],
-            name="uq_event_plans_current_event",
-            unique=True,
-            partial_filter={"is_current": True},
-        )
+        if "uq_event_plans_current_event" not in _existing_names("event_plans"):
+            _create_partial_index_safe(
+                database["event_plans"],
+                [("event_id", ASCENDING)],
+                name="uq_event_plans_current_event",
+                unique=True,
+                partial_filter={"is_current": True},
+            )
 
         # 4. agent_runs
-        database["agent_runs"].create_index([("id", ASCENDING)], unique=True, name="uq_agent_runs_id")
-        database["agent_runs"].create_index(
-            [("event_id", ASCENDING), ("created_at", DESCENDING)],
-            name="ix_agent_runs_event_created",
+        _ensure_standard(
+            "agent_runs",
+            [
+                ([("id", ASCENDING)], "uq_agent_runs_id", True),
+                ([("event_id", ASCENDING), ("created_at", DESCENDING)], "ix_agent_runs_event_created", False),
+            ],
         )
-        _create_partial_index_safe(
-            database["agent_runs"],
-            [("event_id", ASCENDING)],
-            name="uq_agent_runs_active_event",
-            unique=True,
-            partial_filter={"status": {"$in": ["pending", "running"]}},
-        )
+        if "uq_agent_runs_active_event" not in _existing_names("agent_runs"):
+            _create_partial_index_safe(
+                database["agent_runs"],
+                [("event_id", ASCENDING)],
+                name="uq_agent_runs_active_event",
+                unique=True,
+                partial_filter={"status": {"$in": ["pending", "running"]}},
+            )
 
         # 5. agent_logs
-        database["agent_logs"].create_index([("id", ASCENDING)], unique=True, name="uq_agent_logs_id")
-        database["agent_logs"].create_index(
-            [("agent_run_id", ASCENDING), ("execution_sequence", ASCENDING)],
-            name="ix_agent_logs_run_seq",
-        )
-        database["agent_logs"].create_index(
-            [("agent_run_id", ASCENDING), ("execution_order", ASCENDING)],
-            name="ix_agent_logs_run_order",
+        _ensure_standard(
+            "agent_logs",
+            [
+                ([("id", ASCENDING)], "uq_agent_logs_id", True),
+                ([("agent_run_id", ASCENDING), ("execution_sequence", ASCENDING)], "ix_agent_logs_run_seq", False),
+                ([("agent_run_id", ASCENDING), ("execution_order", ASCENDING)], "ix_agent_logs_run_order", False),
+            ],
         )
 
         # 6. event_vendors
-        database["event_vendors"].create_index([("id", ASCENDING)], unique=True, name="uq_event_vendors_id")
-        database["event_vendors"].create_index(
-            [("event_id", ASCENDING), ("created_at", DESCENDING)],
-            name="ix_event_vendors_event_created",
-        )
-        database["event_vendors"].create_index(
-            [("event_id", ASCENDING), ("category", ASCENDING)],
-            name="ix_event_vendors_event_category",
-        )
-        database["event_vendors"].create_index(
-            [("event_id", ASCENDING), ("booking_status", ASCENDING)],
-            name="ix_event_vendors_event_status",
-        )
-        database["event_vendors"].create_index(
-            [("event_id", ASCENDING), ("category", ASCENDING), ("name", ASCENDING)],
-            unique=True,
-            name="uq_event_vendors_event_cat_name",
+        _ensure_standard(
+            "event_vendors",
+            [
+                ([("id", ASCENDING)], "uq_event_vendors_id", True),
+                ([("event_id", ASCENDING), ("created_at", DESCENDING)], "ix_event_vendors_event_created", False),
+                ([("event_id", ASCENDING), ("category", ASCENDING)], "ix_event_vendors_event_category", False),
+                ([("event_id", ASCENDING), ("booking_status", ASCENDING)], "ix_event_vendors_event_status", False),
+                ([("event_id", ASCENDING), ("category", ASCENDING), ("name", ASCENDING)], "uq_event_vendors_event_cat_name", True),
+            ],
         )
 
         # 7. event_assistant_messages
-        database["event_assistant_messages"].create_index([("id", ASCENDING)], unique=True, name="uq_assistant_msgs_id")
-        database["event_assistant_messages"].create_index(
-            [("event_id", ASCENDING), ("user_id", ASCENDING), ("created_at", ASCENDING)],
-            name="ix_assistant_msgs_event_user_created",
+        _ensure_standard(
+            "event_assistant_messages",
+            [
+                ([("id", ASCENDING)], "uq_assistant_msgs_id", True),
+                ([("event_id", ASCENDING), ("user_id", ASCENDING), ("created_at", ASCENDING)], "ix_assistant_msgs_event_user_created", False),
+            ],
         )
 
 

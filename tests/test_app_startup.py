@@ -136,3 +136,33 @@ def test_vercel_entrypoint_and_production_smoke(monkeypatch):
     assert api_index.app is not None
     assert api_index.app.name == "app"
 
+
+def test_ensure_indexes_recovers_partially_initialized_database():
+    """Verify ensure_indexes creates missing indexes even when another collection already has its indexes."""
+    import mongomock
+    from pymongo import ASCENDING
+    from app.db.mongo import MongoManager
+
+    mock_client = mongomock.MongoClient()
+    db = mock_client["partial_test_db"]
+    # Pre-create ONLY event_assistant_messages indexes (partial initialization)
+    db["event_assistant_messages"].create_index([("id", ASCENDING)], unique=True, name="uq_assistant_msgs_id")
+    db["event_assistant_messages"].create_index(
+        [("event_id", ASCENDING), ("user_id", ASCENDING), ("created_at", ASCENDING)],
+        name="ix_assistant_msgs_event_user_created",
+    )
+    assert "uq_users_email_lower" not in db["users"].index_information()
+
+    mgr = MongoManager()
+    mgr._client = mock_client
+    mgr._db_name = "partial_test_db"
+    mgr.ensure_indexes()
+
+    assert "uq_users_email_lower" in db["users"].index_information()
+    assert "uq_events_owner_title_start" in db["events"].index_information()
+    assert "uq_event_plans_current_event" in db["event_plans"].index_information()
+    assert "uq_agent_runs_active_event" in db["agent_runs"].index_information()
+    assert "ix_agent_logs_run_order" in db["agent_logs"].index_information()
+    assert "uq_event_vendors_event_cat_name" in db["event_vendors"].index_information()
+
+
