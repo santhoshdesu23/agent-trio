@@ -22,6 +22,8 @@ from app.schemas.plan_workspace import (
 from app.services.ai_orchestrator import get_event_plan
 from app.services.event_service import get_user_event
 from app.services.planning_checks import (
+    analyze_checklist_delay_impact,
+    analyze_schedule_change_impact,
     classify_actionable_issues,
     evaluate_plan_items_consistency,
 )
@@ -151,6 +153,9 @@ def add_schedule_item(
             "duration_minutes": payload.duration_minutes,
             "assigned_role": payload.assigned_role,
             "notes": payload.notes,
+            "priority": payload.priority,
+            "dependencies": list(payload.dependencies or []),
+            "buffer_minutes": payload.buffer_minutes,
         }
     )
     plan.schedule_items = items
@@ -178,6 +183,9 @@ def update_schedule_item(
         "duration_minutes": payload.duration_minutes,
         "assigned_role": payload.assigned_role,
         "notes": payload.notes,
+        "priority": payload.priority,
+        "dependencies": list(payload.dependencies or []),
+        "buffer_minutes": payload.buffer_minutes,
     }
     plan.schedule_items = items
     return _revalidate_and_persist(event, plan, prev_ts)
@@ -243,6 +251,14 @@ def update_budget_item(
         raise PlanItemNotFoundError("Budget item was not found.")
 
     current = dict(items[item_index])
+    currently_locked = bool(current.get("locked", False))
+    target_locked = payload.locked if payload.locked is not None else currently_locked
+    if currently_locked and target_locked and payload.estimated_amount is not None:
+        raise PlanValidationError(
+            f"Budget category '{current.get('category', 'Category')}' is locked. Unlock it before changing its estimated amount."
+        )
+    if payload.locked is not None:
+        current["locked"] = bool(payload.locked)
     if payload.category is not None:
         current["category"] = payload.category
     if payload.rationale is not None:
@@ -253,6 +269,10 @@ def update_budget_item(
         current["actual_amount"] = None
     elif payload.actual_amount is not None:
         current["actual_amount"] = f"{payload.actual_amount:.2f}"
+    if payload.committed_amount is not None:
+        current["committed_amount"] = f"{payload.committed_amount:.2f}"
+    if payload.paid_amount is not None:
+        current["paid_amount"] = f"{payload.paid_amount:.2f}"
     if payload.price_source is not None:
         current["price_source"] = payload.price_source
 
@@ -334,3 +354,84 @@ def update_checklist_task_status(
     tasks[item_index] = current
     plan.checklist_tasks = tasks
     return _revalidate_and_persist(event, plan, prev_ts)
+
+
+def preview_schedule_impact(
+    event_id: str | uuid.UUID,
+    plan_id: str | uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    item_index: int,
+    new_start_offset_minutes: int,
+    new_duration_minutes: int,
+) -> dict[str, Any]:
+    """Read-only downstream impact analysis before saving a schedule change."""
+    _, plan, _ = _load_owned_plan(event_id, plan_id, user_id)
+    items = list(plan.schedule_items or [])
+    if item_index < 0 or item_index >= len(items):
+        raise PlanItemNotFoundError("Schedule item was not found.")
+    return analyze_schedule_change_impact(
+        items,
+        item_index=item_index,
+        new_start_offset_minutes=new_start_offset_minutes,
+        new_duration_minutes=new_duration_minutes,
+    )
+
+
+def preview_checklist_delay_impact(
+    event_id: str | uuid.UUID,
+    plan_id: str | uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    task_index: int,
+    delay_days: int,
+) -> dict[str, Any]:
+    """Read-only downstream deadline impact analysis for a checklist task delay."""
+    _, plan, _ = _load_owned_plan(event_id, plan_id, user_id)
+    tasks = list(plan.checklist_tasks or [])
+    if task_index < 0 or task_index >= len(tasks):
+        raise PlanItemNotFoundError("Checklist task was not found.")
+    return analyze_checklist_delay_impact(tasks, task_index=task_index, delay_days=delay_days)
+
+
+def restore_plan_version(
+    event_id: str | uuid.UUID,
+    plan_id: str | uuid.UUID,
+    user_id: uuid.UUID,
+) -> EventPlan:
+    """Restore a historical EventPlan version as a new current version without destroying history."""
+    event = get_user_event(str(event_id), user_id)
+    source = get_event_plan(event.id, str(plan_id), user_id)
+    db = get_mongo_db()
+
+    latest_doc = db["event_plans"].find_one({"event_id": str(event.id)}, sort=[("version_number", -1)])
+    next_version = int(latest_doc["version_number"]) + 1 if latest_doc else source.version_number + 1
+    now = datetime.now(timezone.utc)
+
+    db["event_plans"].update_many(
+        {"event_id": str(event.id), "is_current": True},
+        {"$set": {"is_current": False, "updated_at": now}},
+    )
+
+    restored = EventPlan(
+        event_id=event.id,
+        agent_run_id=source.agent_run_id,
+        created_by_user_id=user_id,
+        version_number=next_version,
+        status=source.status if source.status != "superseded" else "draft",
+        is_current=True,
+        ai_verified=False,
+        strategy_summary=source.strategy_summary,
+        mastermind_output=dict(source.mastermind_output or {}),
+        workhorse_output=dict(source.workhorse_output or {}),
+        devils_advocate_output=dict(source.devils_advocate_output or {}),
+        schedule_items=list(source.schedule_items or []),
+        budget_items=list(source.budget_items or []),
+        checklist_tasks=list(source.checklist_tasks or []),
+        review_issues=list(source.review_issues or []),
+        total_estimated_cost=source.total_estimated_cost,
+        currency=source.currency,
+        event=event,
+    )
+    db["event_plans"].insert_one(restored.to_doc())
+    return restored

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from flask import Blueprint, current_app, jsonify, request, session
+from decimal import Decimal
+from flask import Blueprint, Response, current_app, jsonify, request, session, url_for
 from flask_wtf.csrf import generate_csrf
 from pydantic import ValidationError
 
@@ -27,6 +28,8 @@ from app.schemas.plan_workspace import (
 )
 from app.schemas.vendor import (
     VendorCreateInput,
+    VendorDecisionInput,
+    VendorQuoteExtractionInput,
     VendorQuotationInput,
     VendorStatusInput,
     VendorUpdateInput,
@@ -37,6 +40,7 @@ from app.services.ai_orchestrator import (
     AgentRunNotFoundError,
     DuplicateAgentRunError,
     EventPlanNotFoundError,
+    cancel_event_agent_run,
     get_event_agent_run,
     get_event_plan,
     get_latest_event_plan,
@@ -553,6 +557,20 @@ def api_get_event_ai_run(event_id: str, run_id: str):
     return jsonify({"data": {"run": run.to_dict(include_logs=True)}}), 200
 
 
+@api_v1_bp.post("/events/<string:event_id>/ai/runs/<string:run_id>/cancel")
+@api_events_bp.post("/events/<string:event_id>/ai/runs/<string:run_id>/cancel")
+@login_required
+def api_cancel_event_ai_run(event_id: str, run_id: str):
+    """Cancel an active AI planning run for an owned event."""
+    user = load_current_user()
+    try:
+        run = cancel_event_agent_run(event_id, run_id, user.id)
+    except (EventNotFoundError, EventPermissionError, AgentRunNotFoundError):
+        return json_error("NOT_FOUND", "Agent run not found.", 404)
+
+    return jsonify({"data": {"run": run.to_dict(include_logs=True)}}), 200
+
+
 @api_v1_bp.get("/events/<string:event_id>/plans")
 @api_events_bp.get("/events/<string:event_id>/plans")
 @login_required
@@ -597,7 +615,6 @@ def api_get_latest_event_plan(event_id: str):
 
     return jsonify({"data": {"plan": plan.to_dict()}}), 200
 
-
 # ==============================================================================
 # Increment 2: Schedule, Budget & Checklist Workspace Endpoints
 # ==============================================================================
@@ -620,7 +637,6 @@ def _handle_workspace_mutation(mutator_fn):
     except (EventNotFoundError, EventPermissionError, EventPlanNotFoundError, PlanItemNotFoundError):
         return json_error("NOT_FOUND", "Plan or item not found.", 404)
     return jsonify({"data": {"plan": plan.to_dict()}}), 200
-
 
 @api_v1_bp.post("/events/<string:event_id>/plans/<string:plan_id>/schedule")
 @api_events_bp.post("/events/<string:event_id>/plans/<string:plan_id>/schedule")
@@ -1082,3 +1098,460 @@ def api_get_event_plan(event_id: str, plan_id: str):
         return json_error("NOT_FOUND", "Event plan not found.", 404)
 
     return jsonify({"data": {"plan": plan.to_dict()}}), 200
+
+
+# ==============================================================================
+# Agent Trio 2.0: Impact, Restore, Vendor Quote Extraction, Brainstorming,
+# Exports, Sharing, Risk Intelligence, What-If Simulator & Approvals
+# ==============================================================================
+
+
+@api_v1_bp.post("/events/<string:event_id>/plans/<string:plan_id>/schedule/impact")
+@api_events_bp.post("/events/<string:event_id>/plans/<string:plan_id>/schedule/impact")
+@login_required
+def api_preview_schedule_impact(event_id: str, plan_id: str):
+    """Preview downstream schedule items affected by a proposed timing change."""
+    from app.services.plan_workspace_service import (
+        PlanItemNotFoundError,
+        PlanValidationError,
+        preview_schedule_impact,
+    )
+
+    body = request.get_json(silent=True) or {}
+    try:
+        idx = int(body.get("item_index", -1))
+        new_start = int(body.get("start_offset_minutes", 0))
+        new_dur = int(body.get("duration_minutes", 30))
+    except (TypeError, ValueError):
+        return json_error("VALIDATION_ERROR", "item_index, start_offset_minutes, and duration_minutes must be integers.", 422)
+
+    user = load_current_user()
+    try:
+        impact = preview_schedule_impact(
+            event_id,
+            plan_id,
+            user.id,
+            item_index=idx,
+            new_start_offset_minutes=new_start,
+            new_duration_minutes=new_dur,
+        )
+    except (EventNotFoundError, EventPermissionError, EventPlanNotFoundError, PlanItemNotFoundError):
+        return json_error("NOT_FOUND", "Event, plan, or schedule item not found.", 404)
+    except PlanValidationError as exc:
+        return json_error("VALIDATION_ERROR", str(exc), 422)
+    return jsonify({"data": {"impact": impact}}), 200
+
+
+@api_v1_bp.post("/events/<string:event_id>/plans/<string:plan_id>/checklist/<int:item_index>/delay-impact")
+@api_events_bp.post("/events/<string:event_id>/plans/<string:plan_id>/checklist/<int:item_index>/delay-impact")
+@login_required
+def api_preview_checklist_delay_impact(event_id: str, plan_id: str, item_index: int):
+    """Preview downstream tasks impacted if a checklist task is delayed."""
+    from app.services.plan_workspace_service import PlanItemNotFoundError, preview_checklist_delay_impact
+
+    body = request.get_json(silent=True) or {}
+    try:
+        delay_days = max(0, int(body.get("delay_days", 1)))
+    except (TypeError, ValueError):
+        return json_error("VALIDATION_ERROR", "delay_days must be a non-negative integer.", 422)
+
+    user = load_current_user()
+    try:
+        impact = preview_checklist_delay_impact(
+            event_id, plan_id, user.id, task_index=item_index, delay_days=delay_days
+        )
+    except (EventNotFoundError, EventPermissionError, EventPlanNotFoundError, PlanItemNotFoundError):
+        return json_error("NOT_FOUND", "Event, plan, or checklist task not found.", 404)
+    return jsonify({"data": {"impact": impact}}), 200
+
+
+@api_v1_bp.post("/events/<string:event_id>/plans/<string:plan_id>/restore")
+@api_events_bp.post("/events/<string:event_id>/plans/<string:plan_id>/restore")
+@login_required
+def api_restore_plan_version(event_id: str, plan_id: str):
+    """Restore a historical EventPlan version as a new current version."""
+    from app.services.plan_workspace_service import restore_plan_version
+
+    user = load_current_user()
+    try:
+        restored = restore_plan_version(event_id, plan_id, user.id)
+    except (EventNotFoundError, EventPermissionError, EventPlanNotFoundError):
+        return json_error("NOT_FOUND", "Event or plan version not found.", 404)
+    return jsonify({"data": {"plan": restored.to_dict()}}), 201
+
+
+@api_v1_bp.post("/events/<string:event_id>/vendors/extract-quote")
+@api_events_bp.post("/events/<string:event_id>/vendors/extract-quote")
+@login_required
+def api_extract_vendor_quote(event_id: str):
+    """Safely extract vendor quote fields from uploaded text file (.txt/.md/.csv) or pasted text."""
+    from app.services.vendor_service import extract_vendor_quote
+
+    user = load_current_user()
+    quote_text = ""
+    source_name = "pasted_quote.txt"
+
+    if request.files and "quote_file" in request.files:
+        f = request.files["quote_file"]
+        fname = (f.filename or "").strip()
+        ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
+        if ext not in ("txt", "md", "csv"):
+            return json_error("VALIDATION_ERROR", "Only .txt, .md, and .csv quote files are supported.", 422)
+        raw_bytes = f.read(524289)
+        if len(raw_bytes) > 524288:
+            return json_error("VALIDATION_ERROR", "Quote file exceeds the 512 KB limit.", 422)
+        try:
+            quote_text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            return json_error("VALIDATION_ERROR", "Quote file must be valid UTF-8 text.", 422)
+        source_name = fname[:160] or source_name
+    else:
+        body = request.get_json(silent=True) or {}
+        quote_text = str(body.get("quote_text") or "")
+        source_name = str(body.get("source_filename") or source_name)[:160]
+
+    try:
+        validated = VendorQuoteExtractionInput(quote_text=quote_text, source_filename=source_name)
+        extracted = extract_vendor_quote(
+            event_id,
+            user.id,
+            quote_text=validated.quote_text,
+            source_filename=validated.source_filename,
+        )
+    except ValidationError as exc:
+        return json_error("VALIDATION_ERROR", "Invalid quote input.", 422, details=format_pydantic_errors(exc))
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+    except AIError as exc:
+        code, status_code = map_ai_error_to_http(exc)
+        return json_error(code, exc.user_message, status_code)
+
+    return jsonify({"data": {"extracted_quote": extracted}}), 200
+
+
+@api_v1_bp.post("/events/<string:event_id>/vendors/<string:vendor_id>/decision")
+@api_events_bp.post("/events/<string:event_id>/vendors/<string:vendor_id>/decision")
+@login_required
+def api_record_vendor_decision(event_id: str, vendor_id: str):
+    """Record accept, reject, or verify_quote decision for an owned vendor."""
+    from app.services.vendor_service import VendorNotFoundError, record_vendor_decision
+
+    body = request.get_json(silent=True) or {}
+    try:
+        payload = VendorDecisionInput(**body)
+    except ValidationError as exc:
+        return json_error("VALIDATION_ERROR", "Invalid vendor decision.", 422, details=format_pydantic_errors(exc))
+
+    user = load_current_user()
+    try:
+        vendor = record_vendor_decision(
+            event_id, vendor_id, user.id, action=payload.action, note=payload.note
+        )
+    except (EventNotFoundError, EventPermissionError, VendorNotFoundError):
+        return json_error("NOT_FOUND", "Vendor or event not found.", 404)
+
+    return jsonify({"data": {"vendor": vendor.to_dict()}}), 200
+
+
+@api_v1_bp.post("/events/<string:event_id>/assistant/brainstorm")
+@api_events_bp.post("/events/<string:event_id>/assistant/brainstorm")
+@login_required
+def api_brainstorm_event_ideas(event_id: str):
+    """Generate AI brainstorming ideas grounded in event context."""
+    from app.services.assistant_service import brainstorm_event_ideas
+
+    user = load_current_user()
+    rate_key = f"assistant:{user.id}:{event_id}"
+    max_msgs = int(current_app.config.get("ASSISTANT_RATE_LIMIT_MAX", 20))
+    window_s = int(current_app.config.get("ASSISTANT_RATE_LIMIT_WINDOW_SECONDS", 60))
+    limited, retry_after = assistant_rate_limiter.is_limited(
+        rate_key, max_attempts=max_msgs, window_seconds=window_s
+    )
+    if limited:
+        return json_error("RATE_LIMITED", "Too many assistant requests. Please wait.", 429, headers={"Retry-After": str(retry_after)})
+    assistant_rate_limiter.record_failure(rate_key, window_seconds=window_s)
+
+    body = request.get_json(silent=True) or {}
+    category = str(body.get("category") or "themes")
+    custom_focus = str(body.get("custom_focus") or "")
+    try:
+        count = int(body.get("count", 3))
+    except (TypeError, ValueError):
+        count = 3
+
+    try:
+        ideas = brainstorm_event_ideas(
+            event_id, user.id, category=category, custom_focus=custom_focus, count=count
+        )
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+    except AIError as exc:
+        code, status_code = map_ai_error_to_http(exc)
+        return json_error(code, exc.user_message, status_code)
+
+    return jsonify({"data": {"brainstorm": ideas}}), 200
+
+
+@api_v1_bp.get("/events/<string:event_id>/exports/schedule.md")
+@api_events_bp.get("/events/<string:event_id>/exports/schedule.md")
+@login_required
+def api_export_schedule_md(event_id: str):
+    """Download event schedule as Markdown."""
+    from app.services.reporting_service import export_schedule_markdown
+
+    user = load_current_user()
+    try:
+        event = get_user_event(event_id, user.id)
+        plan = get_latest_event_plan(event.id, user.id)
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+    content = export_schedule_markdown(event, plan)
+    return Response(
+        content,
+        mimetype="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="event-{event.id}-schedule.md"'},
+    )
+
+
+@api_v1_bp.get("/events/<string:event_id>/exports/schedule.ics")
+@api_events_bp.get("/events/<string:event_id>/exports/schedule.ics")
+@login_required
+def api_export_schedule_ics(event_id: str):
+    """Download event schedule as RFC 5545 .ics calendar."""
+    from app.services.reporting_service import export_schedule_ics
+
+    user = load_current_user()
+    try:
+        event = get_user_event(event_id, user.id)
+        plan = get_latest_event_plan(event.id, user.id)
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+    content = export_schedule_ics(event, plan)
+    return Response(
+        content,
+        mimetype="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="event-{event.id}-schedule.ics"'},
+    )
+
+
+@api_v1_bp.get("/events/<string:event_id>/exports/budget.csv")
+@api_events_bp.get("/events/<string:event_id>/exports/budget.csv")
+@login_required
+def api_export_budget_csv(event_id: str):
+    """Download event budget as CSV."""
+    from app.services.reporting_service import export_budget_csv
+
+    user = load_current_user()
+    try:
+        event = get_user_event(event_id, user.id)
+        plan = get_latest_event_plan(event.id, user.id)
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+    content = export_budget_csv(event, plan)
+    return Response(
+        content,
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="event-{event.id}-budget.csv"'},
+    )
+
+
+@api_v1_bp.get("/events/<string:event_id>/exports/checklist.csv")
+@api_events_bp.get("/events/<string:event_id>/exports/checklist.csv")
+@login_required
+def api_export_checklist_csv(event_id: str):
+    """Download event checklist as CSV."""
+    from app.services.reporting_service import export_checklist_csv
+
+    user = load_current_user()
+    try:
+        event = get_user_event(event_id, user.id)
+        plan = get_latest_event_plan(event.id, user.id)
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+    content = export_checklist_csv(event, plan)
+    return Response(
+        content,
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="event-{event.id}-checklist.csv"'},
+    )
+
+
+@api_v1_bp.get("/events/<string:event_id>/exports/checklist.ics")
+@api_events_bp.get("/events/<string:event_id>/exports/checklist.ics")
+@login_required
+def api_export_checklist_ics(event_id: str):
+    """Download event checklist deadlines as .ics."""
+    from app.services.reporting_service import export_checklist_ics
+
+    user = load_current_user()
+    try:
+        event = get_user_event(event_id, user.id)
+        plan = get_latest_event_plan(event.id, user.id)
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+    content = export_checklist_ics(event, plan)
+    return Response(
+        content,
+        mimetype="text/calendar; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="event-{event.id}-checklist.ics"'},
+    )
+
+
+@api_v1_bp.get("/events/<string:event_id>/report")
+@api_events_bp.get("/events/<string:event_id>/report")
+@login_required
+def api_get_event_report(event_id: str):
+    """Return full event summary report JSON."""
+    from app.services.reporting_service import build_event_report
+
+    user = load_current_user()
+    try:
+        report = build_event_report(event_id, user.id)
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+    return jsonify({"data": {"report": report}}), 200
+
+
+@api_v1_bp.post("/events/<string:event_id>/share")
+@api_events_bp.post("/events/<string:event_id>/share")
+@login_required
+def api_create_share_link(event_id: str):
+    """Create a server-side access-controlled read-only share link."""
+    from app.services.reporting_service import create_share_link
+
+    body = request.get_json(silent=True) or {}
+    try:
+        expires_days = int(body.get("expires_days", 7))
+    except (TypeError, ValueError):
+        expires_days = 7
+
+    user = load_current_user()
+    try:
+        share = create_share_link(event_id, user.id, expires_days=expires_days)
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+    share["share_url"] = url_for("web.shared_event_page", token=share["token"], _external=False)
+    return jsonify({"data": {"share": share}}), 201
+
+
+@api_v1_bp.delete("/events/<string:event_id>/share")
+@api_events_bp.delete("/events/<string:event_id>/share")
+@login_required
+def api_revoke_share_link(event_id: str):
+    """Revoke all active share links for an owned event."""
+    from app.services.reporting_service import revoke_share_link
+
+    user = load_current_user()
+    try:
+        revoked_count = revoke_share_link(event_id, user.id)
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+    return jsonify({"data": {"revoked_count": revoked_count}}), 200
+
+
+@api_v1_bp.get("/events/<string:event_id>/intelligence")
+@api_events_bp.get("/events/<string:event_id>/intelligence")
+@login_required
+def api_get_event_intelligence(event_id: str):
+    """Return Risk Intelligence, Final Cost Forecast, and Human Approvals for an owned event."""
+    from app.services.intelligence_service import analyze_event_risks, forecast_final_cost, list_event_approvals
+    from app.services.vendor_service import list_event_vendors
+
+    user = load_current_user()
+    try:
+        event = get_user_event(event_id, user.id)
+        plan = get_latest_event_plan(event.id, user.id)
+        vendors = list_event_vendors(event.id, user.id)
+        approvals = list_event_approvals(event.id, user.id)
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+
+    return (
+        jsonify(
+            {
+                "data": {
+                    "risks": analyze_event_risks(event, plan, vendors),
+                    "forecast": forecast_final_cost(event, plan, vendors),
+                    "approvals": approvals,
+                }
+            }
+        ),
+        200,
+    )
+
+
+@api_v1_bp.post("/events/<string:event_id>/simulate")
+@api_events_bp.post("/events/<string:event_id>/simulate")
+@login_required
+def api_simulate_what_if(event_id: str):
+    """Run an isolated What-If scenario simulation without modifying stored Event or EventPlan."""
+    from app.services.intelligence_service import simulate_what_if
+
+    body = request.get_json(silent=True) or {}
+    try:
+        guest_delta = int(body.get("guest_count_delta", 0))
+        budget_delta = Decimal(str(body.get("budget_delta", "0.00")))
+        duration_delta = int(body.get("duration_days_delta", 0))
+        contingency_pct = int(body.get("contingency_percent", 10))
+    except Exception:
+        return json_error("VALIDATION_ERROR", "Invalid simulation parameters.", 422)
+
+    user = load_current_user()
+    try:
+        event = get_user_event(event_id, user.id)
+        plan = get_latest_event_plan(event.id, user.id)
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+
+    sim = simulate_what_if(
+        event,
+        plan,
+        guest_count_delta=guest_delta,
+        budget_delta=budget_delta,
+        duration_days_delta=duration_delta,
+        contingency_percent=contingency_pct,
+    )
+    return jsonify({"data": {"simulation": sim}}), 200
+
+
+@api_v1_bp.get("/events/<string:event_id>/approvals")
+@api_events_bp.get("/events/<string:event_id>/approvals")
+@login_required
+def api_list_approvals(event_id: str):
+    """List auditable human approval records for an owned event."""
+    from app.services.intelligence_service import list_event_approvals
+
+    user = load_current_user()
+    try:
+        approvals = list_event_approvals(event_id, user.id)
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+    return jsonify({"data": {"approvals": approvals}}), 200
+
+
+@api_v1_bp.post("/events/<string:event_id>/approvals")
+@api_events_bp.post("/events/<string:event_id>/approvals")
+@login_required
+def api_create_approval(event_id: str):
+    """Record an explicit human approval decision with authenticated identity and timestamp."""
+    from app.services.intelligence_service import record_human_approval
+
+    body = request.get_json(silent=True) or {}
+    action_type = str(body.get("action_type") or "").strip()
+    summary = str(body.get("summary") or "").strip()
+    if len(action_type) < 2 or len(summary) < 4:
+        return json_error("VALIDATION_ERROR", "action_type and summary are required.", 422)
+
+    user = load_current_user()
+    try:
+        record = record_human_approval(
+            event_id,
+            user.id,
+            user.full_name,
+            action_type=action_type,
+            summary=summary,
+            metadata=body.get("metadata") if isinstance(body.get("metadata"), dict) else None,
+        )
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+    return jsonify({"data": {"approval": record}}), 201

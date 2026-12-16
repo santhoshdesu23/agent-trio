@@ -280,3 +280,67 @@ def confirm_assistant_proposal(
         {"$set": {"proposed_action": proposal}},
     )
     return msg, updated_plan
+
+
+def brainstorm_event_ideas(
+    event_id: str | uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    category: str = "themes",
+    custom_focus: str = "",
+    count: int = 3,
+    groq_client: GroqClient | None = None,
+) -> dict[str, Any]:
+    """Generate event-context-aware brainstorming ideas (themes, food, activities, decor, invitations)."""
+    from typing import Literal
+    from pydantic import BaseModel, ConfigDict, Field
+
+    class _BrainstormIdea(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        title: str = Field(min_length=2, max_length=120)
+        description: str = Field(min_length=5, max_length=400)
+        estimated_impact: str = Field(min_length=3, max_length=200)
+        target_section: Literal["overview", "schedule", "budget", "checklist", "vendors"] = "overview"
+
+    class _BrainstormOutput(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        category: str = Field(min_length=2, max_length=60)
+        ideas: list[_BrainstormIdea] = Field(min_length=1, max_length=6)
+        disclaimer: str = Field(default="AI-generated recommendation — verify feasibility and vendor pricing before committing.")
+
+    event = get_user_event(str(event_id), user_id)
+    latest_plan = get_latest_event_plan(event.id, user_id)
+    vendors = list_event_vendors(event.id, user_id)
+    context = build_assistant_event_context(event, plan=latest_plan, vendors=vendors)
+    allowed_categories = ("themes", "food", "activities", "decor", "guest_experience", "invitations")
+    clean_cat = category.strip().lower()
+    if clean_cat not in allowed_categories:
+        clean_cat = "themes"
+    bounded_count = max(1, min(5, int(count)))
+
+    router = build_ai_router_from_config(current_app.config) if groq_client is None else None
+    client = router if router is not None else groq_client
+    system_prompt = (
+        "You are Agent Trio's creative event brainstorming assistant. "
+        "Generate practical, budget-aware ideas grounded in the provided event details. "
+        "Never invent confirmed vendor prices or availability. Return strict JSON matching the schema."
+    )
+    result = client.generate_structured(
+        api_key="",
+        api_key_slot="GROQ_API_KEY_2",
+        schema_name="assistant_brainstorm",
+        response_schema=_BrainstormOutput,
+        system_prompt=system_prompt,
+        user_payload={
+            "category": clean_cat,
+            "requested_count": bounded_count,
+            "custom_focus": custom_focus.strip()[:300],
+            "event_context": context,
+        },
+        max_completion_tokens=1400,
+        temperature=0.6,
+    )
+    payload = result.parsed.model_dump(mode="json")
+    payload["source"] = "ai_recommendation"
+    return payload
+

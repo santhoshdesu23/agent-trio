@@ -95,6 +95,10 @@ def create_event(user_id: uuid.UUID, payload: EventCreateInput) -> Event:
         budget_total=payload.budget_total,
         currency=payload.currency,
         status="draft",
+        style_vibe=payload.style_vibe,
+        priorities=list(payload.priorities or []),
+        custom_event_type=payload.custom_event_type,
+        special_requirements=list(payload.special_requirements or []),
     )
 
     try:
@@ -119,6 +123,10 @@ def merge_patch_with_event(event: Event, patch: EventPatchInput) -> EventUpdateI
         "guest_count": raw_patch.get("guest_count", event.guest_count),
         "budget_total": raw_patch.get("budget_total", event.budget_total),
         "currency": raw_patch.get("currency", event.currency),
+        "style_vibe": raw_patch.get("style_vibe", event.style_vibe),
+        "priorities": raw_patch.get("priorities", event.priorities),
+        "custom_event_type": raw_patch.get("custom_event_type", event.custom_event_type),
+        "special_requirements": raw_patch.get("special_requirements", event.special_requirements),
     }
 
     has_date_fields = any(
@@ -181,6 +189,10 @@ def update_event(
     event.guest_count = payload.guest_count
     event.budget_total = payload.budget_total
     event.currency = payload.currency
+    event.style_vibe = payload.style_vibe
+    event.priorities = list(payload.priorities or [])
+    event.custom_event_type = payload.custom_event_type
+    event.special_requirements = list(payload.special_requirements or [])
     event.updated_at = now
 
     try:

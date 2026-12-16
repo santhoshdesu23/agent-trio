@@ -43,6 +43,34 @@
   </article>
 </section>
 
+{% if command_center is defined and command_center.event_count > 0 %}
+<section class="card macos-window" style="margin-bottom: 1.5rem;" aria-label="Event Command Center">
+  {{ macos_window_bar('Event Command Center', badge_label='Avg Readiness ' ~ command_center.average_readiness ~ '%', badge_variant='info') }}
+  <div class="card-body">
+    <div class="ai-outputs-grid">
+      <div class="ai-output-box">
+        <h4>Operational Pulse</h4>
+        <p>
+          <strong>Overdue Tasks:</strong> {{ command_center.overdue_tasks }} &middot;
+          <strong>Unconfirmed Vendors:</strong> {{ command_center.unconfirmed_vendors }} &middot;
+          <strong>Critical Risks:</strong> {{ command_center.critical_risks }}
+        </p>
+      </div>
+      {% if command_center.urgent_actions %}
+      <div class="ai-output-box">
+        <h4>Attention Needed</h4>
+        <ul>
+          {% for item in command_center.urgent_actions %}
+            <li><a href="{{ url_for('web.event_detail', event_id=item.event_id) }}">{{ item.event_title }}</a> &mdash; {{ item.top_issue }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</section>
+{% endif %}
+
 {% if events %}
   <div class="grid grid-2">
     {% for event in events %}

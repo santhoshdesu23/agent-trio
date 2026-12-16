@@ -10,8 +10,8 @@ from typing import Any
 
 from app.db.mongo import ensure_utc
 
-AGENT_RUN_STATUSES = ("pending", "running", "completed", "failed")
-AGENT_RUN_STAGES = ("queued", "mastermind", "workhorse", "devils_advocate", "saving", "completed", "failed")
+AGENT_RUN_STATUSES = ("pending", "running", "completed", "failed", "cancelled")
+AGENT_RUN_STAGES = ("queued", "mastermind", "workhorse", "devils_advocate", "saving", "completed", "failed", "cancelled")
 AGENT_LOG_ROLES = ("mastermind", "workhorse", "devils_advocate")
 AGENT_LOG_STATUSES = ("success", "validation_error", "timeout", "rate_limited", "auth_error", "api_error")
 EVENT_PLAN_STATUSES = ("draft", "needs_review", "verified", "approved", "superseded")

@@ -656,6 +656,10 @@ def compute_workspace_metrics(
     event_budget = _to_decimal(event.budget_total)
     total_estimated = Decimal("0.00")
     total_actual = Decimal("0.00")
+    total_committed = Decimal("0.00")
+    total_paid = Decimal("0.00")
+    locked_total = Decimal("0.00")
+    unverified_estimate_total = Decimal("0.00")
     categories_summary: list[dict[str, Any]] = []
 
     for idx, item in enumerate(budget_items):
@@ -663,8 +667,21 @@ def compute_workspace_metrics(
         raw_actual = item.get("actual_amount")
         has_actual = raw_actual is not None and str(raw_actual).strip() != ""
         act = _to_decimal(raw_actual) if has_actual else Decimal("0.00")
+        raw_committed = item.get("committed_amount")
+        comm = _to_decimal(raw_committed) if raw_committed not in (None, "") else Decimal("0.00")
+        raw_paid = item.get("paid_amount")
+        paid = _to_decimal(raw_paid) if raw_paid not in (None, "") else Decimal("0.00")
+        is_locked = bool(item.get("locked", False))
+        p_source = str(item.get("price_source") or "ai_estimate")
+
         total_estimated = (total_estimated + est).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         total_actual = (total_actual + act).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        total_committed = (total_committed + comm).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        total_paid = (total_paid + paid).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if is_locked:
+            locked_total = (locked_total + est).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if p_source == "ai_estimate":
+            unverified_estimate_total = (unverified_estimate_total + est).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
         if est > Decimal("0.00"):
             util = ((act / est) * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
@@ -679,11 +696,18 @@ def compute_workspace_metrics(
                 "category": str(item.get("category") or "Category"),
                 "estimated_amount": f"{est:.2f}",
                 "actual_amount": f"{act:.2f}" if has_actual else None,
+                "committed_amount": f"{comm:.2f}" if raw_committed not in (None, "") else None,
+                "paid_amount": f"{paid:.2f}" if raw_paid not in (None, "") else None,
+                "locked": is_locked,
                 "utilization_percent": f"{util:.1f}",
                 "is_overspent": bool(has_actual and est > Decimal("0.00") and act > est),
-                "price_source": str(item.get("price_source") or "ai_estimate"),
+                "price_source": p_source,
             }
         )
+
+    guest_count = max(1, int(event.guest_count or 1))
+    cost_per_guest = (event_budget / Decimal(guest_count)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    contingency_recommended = (event_budget * Decimal("0.10")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
     remaining_against_estimated = (event_budget - total_estimated).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -721,18 +745,31 @@ def compute_workspace_metrics(
             conflict_messages.append(
                 f"'{block.get('title', 'Block')}' exceeds the {event_duration}m event window."
             )
+    buffer_warnings: list[str] = []
     for (idx_a, prev), (idx_b, curr) in zip(sorted_indexed, sorted_indexed[1:]):
         prev_end = int(prev.get("start_offset_minutes", 0)) + int(prev.get("duration_minutes", 0))
-        if int(curr.get("start_offset_minutes", 0)) < prev_end:
+        curr_start = int(curr.get("start_offset_minutes", 0))
+        if curr_start < prev_end:
             conflict_indices.add(idx_a)
             conflict_indices.add(idx_b)
             conflict_messages.append(
                 f"'{prev.get('title', 'Block')}' overlaps '{curr.get('title', 'Block')}'."
             )
+        else:
+            req_buf = int(prev.get("buffer_minutes") or 0)
+            if req_buf > 0 and (curr_start - prev_end) < req_buf:
+                buffer_warnings.append(
+                    f"'{prev.get('title', 'Block')}' has only {curr_start - prev_end}m buffer before '{curr.get('title', 'Block')}' (requires {req_buf}m)."
+                )
+
+    circular_deps = detect_circular_dependencies(schedule_items, name_key="title")
 
     # Checklist metrics
     total_tasks = len(checklist_tasks)
     completed = 0
+    in_progress = 0
+    verified = 0
+    approved = 0
     pending = 0
     blocked = 0
     overdue = 0
@@ -744,12 +781,21 @@ def compute_workspace_metrics(
         st = str(task.get("status") or "todo").lower()
         if st == "done":
             completed += 1
+        elif st == "in_progress":
+            in_progress += 1
+            pending += 1
+        elif st == "verified":
+            verified += 1
+            completed += 1
+        elif st == "approved":
+            approved += 1
+            completed += 1
         elif st == "blocked":
             blocked += 1
         else:
             pending += 1
 
-        if st != "done":
+        if st not in ("done", "verified", "approved"):
             due_days = max(0, int(task.get("due_days_before_event", 0)))
             due_dt = event_start - timedelta(days=due_days)
             if due_dt < now:
@@ -762,6 +808,12 @@ def compute_workspace_metrics(
             "event_budget": f"{event_budget:.2f}",
             "total_estimated": f"{total_estimated:.2f}",
             "total_actual": f"{total_actual:.2f}",
+            "total_committed": f"{total_committed:.2f}",
+            "total_paid": f"{total_paid:.2f}",
+            "locked_total": f"{locked_total:.2f}",
+            "unverified_estimate_total": f"{unverified_estimate_total:.2f}",
+            "cost_per_guest": f"{cost_per_guest:.2f}",
+            "contingency_recommended": f"{contingency_recommended:.2f}",
             "remaining_estimated": f"{remaining_against_estimated:.2f}",
             "remaining_actual": f"{remaining_against_actual:.2f}",
             "is_estimated_over_budget": total_estimated > event_budget,
@@ -773,11 +825,16 @@ def compute_workspace_metrics(
             "total": len(schedule_items),
             "conflict_indices": sorted(conflict_indices),
             "conflicts": conflict_messages,
-            "has_conflicts": bool(conflict_indices),
+            "buffer_warnings": buffer_warnings,
+            "circular_dependencies": circular_deps,
+            "has_conflicts": bool(conflict_indices or circular_deps),
         },
         "checklist": {
             "total": total_tasks,
             "completed": completed,
+            "in_progress": in_progress,
+            "verified": verified,
+            "approved": approved,
             "pending": pending,
             "blocked": blocked,
             "overdue": overdue,
@@ -809,3 +866,167 @@ def is_plan_approvable(
         if unverified:
             return False, "Venue capacity and estimated costs remain unverified."
     return True, None
+
+
+def detect_circular_dependencies(
+    items: list[dict[str, Any]],
+    *,
+    name_key: str = "title",
+) -> list[list[str]]:
+    """Detect circular dependency chains across schedule items or checklist tasks."""
+    adj: dict[str, list[str]] = {}
+    for item in items:
+        node = str(item.get(name_key) or "").strip()
+        if not node:
+            continue
+        deps = [str(d).strip() for d in (item.get("dependencies") or []) if str(d).strip()]
+        adj[node] = deps
+
+    cycles: list[list[str]] = []
+    state: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
+
+    def _dfs(node: str, path: list[str]) -> None:
+        state[node] = 1
+        for dep in adj.get(node, []):
+            if dep not in adj:
+                continue
+            dep_state = state.get(dep, 0)
+            if dep_state == 1:
+                idx = path.index(dep) if dep in path else 0
+                cycles.append(path[idx:] + [dep])
+            elif dep_state == 0:
+                _dfs(dep, path + [dep])
+        state[node] = 2
+
+    for n in list(adj.keys()):
+        if state.get(n, 0) == 0:
+            _dfs(n, [n])
+    return cycles
+
+
+def analyze_schedule_change_impact(
+    schedule_items: list[dict[str, Any]],
+    *,
+    item_index: int,
+    new_start_offset_minutes: int,
+    new_duration_minutes: int,
+) -> dict[str, Any]:
+    """Preview downstream activities affected by shifting or resizing a schedule block."""
+    if item_index < 0 or item_index >= len(schedule_items):
+        return {"affected_items": [], "new_end_offset_minutes": 0, "has_downstream_impact": False}
+    target = schedule_items[item_index]
+    target_title = str(target.get("title") or "").strip().lower()
+    new_end = int(new_start_offset_minutes) + int(new_duration_minutes)
+
+    affected: list[dict[str, Any]] = []
+    for idx, other in enumerate(schedule_items):
+        if idx == item_index:
+            continue
+        other_start = int(other.get("start_offset_minutes", 0))
+        other_end = other_start + int(other.get("duration_minutes", 0))
+        deps = [str(d).strip().lower() for d in (other.get("dependencies") or [])]
+        overlaps = int(new_start_offset_minutes) < other_end and other_start < new_end
+        depends_on_target = bool(target_title and target_title in deps)
+        if overlaps or depends_on_target:
+            affected.append(
+                {
+                    "index": idx,
+                    "title": str(other.get("title") or "Block"),
+                    "reason": "overlap" if overlaps else "dependency",
+                    "start_offset_minutes": other_start,
+                    "duration_minutes": int(other.get("duration_minutes", 0)),
+                }
+            )
+    return {
+        "target_title": str(target.get("title") or "Block"),
+        "new_end_offset_minutes": new_end,
+        "affected_items": affected,
+        "has_downstream_impact": bool(affected),
+    }
+
+
+def analyze_checklist_delay_impact(
+    checklist_tasks: list[dict[str, Any]],
+    *,
+    task_index: int,
+    delay_days: int,
+) -> dict[str, Any]:
+    """Analyze downstream tasks impacted if a task slips by delay_days."""
+    if task_index < 0 or task_index >= len(checklist_tasks):
+        return {"affected_tasks": [], "has_impact": False}
+    target = checklist_tasks[task_index]
+    target_title = str(target.get("title") or "").strip().lower()
+    new_due_days = max(0, int(target.get("due_days_before_event", 0)) - max(0, int(delay_days)))
+
+    affected: list[dict[str, Any]] = []
+    for idx, other in enumerate(checklist_tasks):
+        if idx == task_index:
+            continue
+        deps = [str(d).strip().lower() for d in (other.get("dependencies") or [])]
+        if target_title and target_title in deps:
+            other_due = int(other.get("due_days_before_event", 0))
+            affected.append(
+                {
+                    "index": idx,
+                    "title": str(other.get("title") or "Task"),
+                    "due_days_before_event": other_due,
+                    "becomes_tighter": new_due_days <= other_due,
+                }
+            )
+    return {
+        "target_title": str(target.get("title") or "Task"),
+        "original_due_days_before_event": int(target.get("due_days_before_event", 0)),
+        "simulated_due_days_before_event": new_due_days,
+        "affected_tasks": affected,
+        "has_impact": bool(affected),
+    }
+
+
+def compute_readiness_score(
+    metrics: dict[str, Any],
+    review_issues: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Compute a deterministic 0-100 event readiness score and verdict."""
+    score = 100
+    reasons: list[str] = []
+
+    budget = metrics.get("budget") or {}
+    schedule = metrics.get("schedule") or {}
+    checklist = metrics.get("checklist") or {}
+
+    if budget.get("is_actual_over_budget") or budget.get("is_estimated_over_budget"):
+        score -= 20
+        reasons.append("Budget allocation exceeds total event budget.")
+    if schedule.get("has_conflicts"):
+        score -= 20
+        reasons.append("Schedule contains overlapping activities or circular dependencies.")
+    if checklist.get("overdue", 0) > 0:
+        score -= min(15, 5 * int(checklist["overdue"]))
+        reasons.append(f"{checklist['overdue']} checklist task(s) are overdue.")
+    if checklist.get("blocked", 0) > 0:
+        score -= min(15, 5 * int(checklist["blocked"]))
+        reasons.append(f"{checklist['blocked']} checklist task(s) are blocked.")
+
+    critical_count = sum(1 for i in review_issues if str(i.get("severity") or "").lower() == "critical")
+    high_count = sum(1 for i in review_issues if str(i.get("severity") or "").lower() == "high")
+    if critical_count:
+        score -= min(30, 15 * critical_count)
+        reasons.append(f"{critical_count} critical review issue(s) remain unresolved.")
+    if high_count:
+        score -= min(20, 10 * high_count)
+        reasons.append(f"{high_count} high-severity review issue(s) remain unresolved.")
+
+    score = max(0, min(100, score))
+    if critical_count > 0 or score < 50:
+        verdict = "not_ready"
+    elif score < 80 or reasons:
+        verdict = "needs_attention"
+    else:
+        verdict = "ready"
+
+    return {
+        "score": score,
+        "verdict": verdict,
+        "reasons": reasons,
+    }
+

@@ -564,6 +564,13 @@ def _execute_agent_stage(
     unexpected_error_message: str,
 ) -> tuple[AIInvocationResult[Any] | None, AgentLog | None, AIError | None]:
     """Execute one agent stage, persist its AgentLog, and advance or fail AgentRun."""
+    run_doc = get_mongo_db()["agent_runs"].find_one({"id": str(run.id)}, {"status": 1})
+    if run_doc and run_doc.get("status") == "cancelled":
+        run.status = "cancelled"
+        run.current_stage = "cancelled"
+        err = AIProviderError("Cancelled by event organizer.", user_message="Cancelled by event organizer.", retryable=False)
+        return None, None, err
+
     configured_cap = getattr(agent, "max_completion_tokens", None)
     started = time.monotonic()
     try:
@@ -1147,6 +1154,40 @@ def get_event_agent_run(
     if doc is None:
         raise AgentRunNotFoundError("Agent run was not found.")
     return _hydrate_run(doc, event=event)
+
+
+def cancel_event_agent_run(
+    event_id: str | uuid.UUID,
+    run_id: str | uuid.UUID,
+    user_id: uuid.UUID,
+) -> AgentRun:
+    """Cancel an active (pending/running) AgentRun for an owned event."""
+    event = get_user_event(str(event_id), user_id)
+    parsed_run_id = _parse_uuid(run_id, AgentRunNotFoundError, "Agent run was not found.")
+    now = datetime.now(timezone.utc)
+    updated = get_mongo_db()["agent_runs"].find_one_and_update(
+        {
+            "id": str(parsed_run_id),
+            "event_id": str(event.id),
+            "status": {"$in": ["pending", "running"]},
+        },
+        {
+            "$set": {
+                "status": "cancelled",
+                "current_stage": "cancelled",
+                "error_message": "Cancelled by event organizer.",
+                "completed_at": now,
+                "updated_at": now,
+            }
+        },
+        return_document=True,
+    )
+    if updated is None:
+        existing = get_mongo_db()["agent_runs"].find_one({"id": str(parsed_run_id), "event_id": str(event.id)})
+        if existing is None:
+            raise AgentRunNotFoundError("Agent run was not found.")
+        return _hydrate_run(existing, event=event)
+    return _hydrate_run(updated, event=event)
 
 
 def list_event_plans(event_id: str | uuid.UUID, user_id: uuid.UUID) -> list[EventPlan]:

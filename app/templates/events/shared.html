@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% from "components/_macros.html" import macos_window_bar %}
+
+{% block title %}{{ shared.event.title }} — Shared Event Plan{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ shared.event.title }}</h1>
+    <p class="page-subtitle">
+      Read-only shared plan &middot; {{ shared.event.event_date }} to {{ shared.event.end_date }} &middot; {{ shared.event.location }} &middot; {{ shared.event.guest_count }} guests
+    </p>
+  </div>
+</div>
+
+<section class="card macos-window" style="margin-bottom: 1.5rem;">
+  {{ macos_window_bar('Event Overview', badge_label='Read-Only Share', badge_variant='info') }}
+  <div class="card-body">
+    <p><strong>Budget Cap:</strong> {{ shared.event.currency }} {{ shared.event.budget_total }}</p>
+    {% if shared.event.description %}<p>{{ shared.event.description }}</p>{% endif %}
+    {% if shared.plan %}
+      <p><strong>Plan Version:</strong> v{{ shared.plan.version_number }} &middot; {{ shared.plan.status|replace('_', ' ')|title }}</p>
+      <p>{{ shared.plan.strategy_summary }}</p>
+    {% endif %}
+  </div>
+</section>
+
+{% if shared.plan %}
+<section class="card macos-window">
+  {{ macos_window_bar('Schedule & Checklist') }}
+  <div class="card-body">
+    <h4>Schedule ({{ shared.plan.schedule_items|length }})</h4>
+    <ul>
+      {% for item in shared.plan.schedule_items %}
+        <li><strong>{{ item.title }}</strong> (+{{ item.start_offset_minutes }}m, {{ item.duration_minutes }}m) &mdash; {{ item.category }}</li>
+      {% endfor %}
+    </ul>
+    <h4 style="margin-top: 1rem;">Checklist ({{ shared.plan.checklist_tasks|length }})</h4>
+    <ul>
+      {% for t in shared.plan.checklist_tasks %}
+        <li><strong>{{ t.title }}</strong> [{{ t.status|replace('_', ' ')|upper }}] &mdash; {{ t.category }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

@@ -35,6 +35,9 @@ class ScheduleItemInput(BaseModel):
     duration_minutes: int = Field(ge=5, le=10080)
     assigned_role: str = Field(min_length=2, max_length=100)
     notes: str = Field(default="", max_length=500)
+    priority: Literal["critical", "high", "medium", "low"] = "medium"
+    dependencies: list[str] = Field(default_factory=list, max_length=20)
+    buffer_minutes: int = Field(default=0, ge=0, le=1440)
     expected_updated_at: str | None = Field(default=None, max_length=64)
 
 
@@ -53,6 +56,9 @@ class BudgetItemPatchInput(BaseModel):
     category: str | None = Field(default=None, min_length=2, max_length=120)
     estimated_amount: Decimal | None = None
     actual_amount: Decimal | None = None
+    committed_amount: Decimal | None = None
+    paid_amount: Decimal | None = None
+    locked: bool | None = None
     clear_actual_amount: bool = False
     price_source: Literal["ai_estimate", "user_input", "verified_quote"] | None = None
     rationale: str | None = Field(default=None, min_length=2, max_length=500)
@@ -66,12 +72,12 @@ class BudgetItemPatchInput(BaseModel):
             return None
         return _parse_non_negative_decimal(value, "estimated_amount")
 
-    @field_validator("actual_amount", mode="before")
+    @field_validator("actual_amount", "committed_amount", "paid_amount", mode="before")
     @classmethod
     def _validate_actual(cls, value: Any) -> Decimal | None:
         if value is None or value == "":
             return None
-        return _parse_non_negative_decimal(value, "actual_amount")
+        return _parse_non_negative_decimal(value, "monetary_amount")
 
     @field_validator("currency", mode="before")
     @classmethod
@@ -96,7 +102,7 @@ class ChecklistTaskInput(BaseModel):
     priority: Literal["critical", "high", "medium", "low"] = "medium"
     due_days_before_event: int = Field(ge=0, le=3650)
     assigned_role: str = Field(default="Organizer", min_length=2, max_length=100)
-    status: Literal["todo", "done", "blocked"] = "todo"
+    status: Literal["todo", "in_progress", "done", "verified", "approved", "blocked"] = "todo"
     notes: str = Field(default="", max_length=500)
     dependencies: list[str] = Field(default_factory=list, max_length=20)
     expected_updated_at: str | None = Field(default=None, max_length=64)
@@ -105,5 +111,5 @@ class ChecklistTaskInput(BaseModel):
 class ChecklistTaskStatusInput(BaseModel):
     """Validated status transition for a checklist task."""
 
-    status: Literal["todo", "done", "blocked"]
+    status: Literal["todo", "in_progress", "done", "verified", "approved", "blocked"]
     expected_updated_at: str | None = Field(default=None, max_length=64)

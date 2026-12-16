@@ -8,7 +8,12 @@ from typing import Any
 from app.logging_config import redact_sensitive_text
 from app.models.ai import AgentLog, AgentRun, EventPlan
 from app.models.event import Event
-from app.services.planning_checks import classify_actionable_issues, diff_review_issues
+from app.services.planning_checks import (
+    classify_actionable_issues,
+    compute_readiness_score,
+    compute_workspace_metrics,
+    diff_review_issues,
+)
 
 STATUS_DEFINITIONS: dict[str, str] = {
     "Generating": "Workhorse is drafting or revising the schedule, budget, and checklist.",
@@ -278,12 +283,27 @@ def build_decision_room_payload(
         else (mastermind_log.output_payload if mastermind_log else {})
     )
 
+    readiness = (
+        compute_readiness_score(
+            compute_workspace_metrics(
+                event,
+                schedule_items=list(plan.schedule_items or []),
+                budget_items=list(plan.budget_items or []),
+                checklist_tasks=list(plan.checklist_tasks or []),
+            ),
+            unresolved_raw,
+        )
+        if plan is not None
+        else {"score": 0, "verdict": "not_ready", "reasons": ["No plan generated yet."]}
+    )
+
     return {
         "event_id": str(event.id),
         "plan_id": str(plan.id) if plan else None,
         "plan_version": plan.version_number if plan else None,
         "run_id": str(run.id) if run else None,
         "status_definitions": STATUS_DEFINITIONS,
+        "readiness": readiness,
         "mastermind": mastermind_out or {},
         "initial_workhorse": initial_wh_out or {},
         "final_workhorse": final_wh_out or {},

@@ -67,6 +67,7 @@
       {% endif %}
 
       <form
+        id="event-intake-form"
         class="form-stack"
         method="post"
         action="{{ url_for('web.event_edit', event_id=event.id) if is_edit else url_for('web.event_new') }}"
@@ -324,6 +325,68 @@
           {% endif %}
         </div>
       </form>
+
+      <details class="intake-optional-details" style="margin: 1rem 0 0; padding: 0.75rem 1rem; border: 1px solid var(--border-subtle, #e2d9d5); border-radius: var(--radius-md, 10px);">
+        <summary style="cursor: pointer; font-weight: 600;">Optional Style, Priorities &amp; Special Requirements</summary>
+        <div style="margin-top: 0.85rem;">
+          <div id="custom-event-type-wrap" class="{% if form_data.get('event_type') != 'other' %}is-hidden{% endif %}">
+            {{ form_field(
+              'custom_event_type',
+              'Custom event type',
+              value=form_data.get('custom_event_type', ''),
+              type='text',
+              required=false,
+              error=form_errors.get('custom_event_type'),
+              placeholder='e.g., Charity Auction, Engagement Ceremony',
+              attrs='form="event-intake-form"'
+            ) }}
+          </div>
+
+          {{ form_field(
+            'style_vibe',
+            'Style / Vibe',
+            value=form_data.get('style_vibe', ''),
+            type='text',
+            required=false,
+            error=form_errors.get('style_vibe'),
+            placeholder='e.g., Modern minimalist, warm floral lighting, formal',
+            attrs='form="event-intake-form"'
+          ) }}
+
+          <div class="form-group">
+            <span class="form-label">Event priorities (select any)</span>
+            {% set selected_priorities = form_data.get('priorities', []) %}
+            <div style="display: flex; flex-wrap: wrap; gap: 0.65rem 1rem; margin: 0.4rem 0 0.6rem;">
+              {% for prio in ['Catering', 'Venue & Decor', 'Schedule Flow', 'Audio/AV', 'Guest Experience', 'Budget Control'] %}
+                <label style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.92rem;">
+                  <input type="checkbox" form="event-intake-form" name="priorities" value="{{ prio }}" {% if prio in selected_priorities %}checked{% endif %}>
+                  <span>{{ prio }}</span>
+                </label>
+              {% endfor %}
+            </div>
+            <label for="priorities_text" class="sr-only">Additional priorities (comma-separated)</label>
+            <input
+              type="text"
+              id="priorities_text"
+              name="priorities_text"
+              form="event-intake-form"
+              class="form-input"
+              placeholder="Additional priorities (comma-separated, optional)"
+            >
+          </div>
+
+          {{ form_field(
+            'special_requirements',
+            'Special requirements (comma-separated)',
+            value=form_data.get('special_requirements_text', ''),
+            type='text',
+            required=false,
+            error=form_errors.get('special_requirements'),
+            placeholder='e.g., Wheelchair access, Jain catering, stage mic',
+            attrs='form="event-intake-form"'
+          ) }}
+        </div>
+      </details>
     </div>
   </section>
 </div>

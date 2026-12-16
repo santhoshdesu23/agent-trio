@@ -341,3 +341,88 @@ def group_vendors_for_comparison(
             }
         )
     return sorted(comparisons, key=lambda c: c["category"].lower())
+
+
+def extract_vendor_quote(
+    event_id: str | uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    quote_text: str,
+    source_filename: str = "pasted_quote.txt",
+) -> dict[str, Any]:
+    """Use AI to extract structured vendor quote details (never auto-saved or auto-verified)."""
+    event = get_user_event(str(event_id), user_id)
+    from flask import current_app
+    from app.schemas.vendor import VendorQuoteExtractionOutput
+    from app.services.ai_orchestrator import build_ai_router_from_config
+
+    router = build_ai_router_from_config(current_app.config)
+    system_prompt = (
+        "Extract structured vendor quotation fields from the provided text. "
+        "Never invent pricing, terms, or inclusions that are not present. "
+        "Return strict JSON matching the schema."
+    )
+    result = router.generate_structured(
+        api_key="",
+        api_key_slot="GROQ_API_KEY_1",
+        schema_name="vendor_quote_extraction",
+        response_schema=VendorQuoteExtractionOutput,
+        system_prompt=system_prompt,
+        user_payload={
+            "event_currency": event.currency,
+            "source_filename": source_filename,
+            "quote_text": quote_text[:20000],
+        },
+        max_completion_tokens=1400,
+        temperature=0.1,
+    )
+    extracted = result.parsed.model_dump(mode="json")
+    extracted["quote_source_ref"] = source_filename
+    extracted["quote_verified"] = False
+    return extracted
+
+
+def record_vendor_decision(
+    event_id: str | uuid.UUID,
+    vendor_id: str | uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    action: str,
+    note: str = "",
+) -> EventVendor:
+    """Record an organizer decision (accept, reject, verify_quote) in vendor decision_history."""
+    vendor = get_event_vendor(event_id, vendor_id, user_id)
+    now = datetime.now(timezone.utc)
+    if action == "accept":
+        vendor.booking_status = "confirmed"
+    elif action == "reject":
+        vendor.booking_status = "cancelled"
+    elif action == "verify_quote":
+        vendor.quote_verified = True
+    else:
+        raise ValueError(f"Unsupported vendor decision action '{action}'.")
+
+    history = list(vendor.decision_history or [])
+    history.append(
+        {
+            "action": action,
+            "note": note,
+            "decided_by_user_id": str(user_id),
+            "decided_at": now.isoformat(),
+        }
+    )
+    vendor.decision_history = history
+    vendor.updated_at = now
+    get_mongo_db()["event_vendors"].update_one(
+        {"id": str(vendor.id), "event_id": str(vendor.event_id)},
+        {
+            "$set": {
+                "booking_status": vendor.booking_status,
+                "quote_verified": vendor.quote_verified,
+                "decision_history": vendor.decision_history,
+                "updated_at": vendor.updated_at,
+            }
+        },
+    )
+    return vendor
+

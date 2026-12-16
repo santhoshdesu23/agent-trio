@@ -35,6 +35,13 @@ class EventVendor:
     budget_category: str | None = None
     booking_status: str = "not_contacted"
     notes: str = ""
+    included_services: list[str] = field(default_factory=list)
+    excluded_services: list[str] = field(default_factory=list)
+    cancellation_terms: str = ""
+    additional_fees: str = ""
+    quote_source_ref: str = ""
+    quote_verified: bool = False
+    decision_history: list[dict[str, Any]] = field(default_factory=list)
     id: uuid.UUID = field(default_factory=uuid.uuid4)
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -66,6 +73,13 @@ class EventVendor:
             "budget_category": self.budget_category,
             "booking_status": self.booking_status,
             "notes": self.notes,
+            "included_services": list(self.included_services or []),
+            "excluded_services": list(self.excluded_services or []),
+            "cancellation_terms": self.cancellation_terms,
+            "additional_fees": self.additional_fees,
+            "quote_source_ref": self.quote_source_ref,
+            "quote_verified": bool(self.quote_verified),
+            "decision_history": list(self.decision_history or []),
             "created_at": ensure_utc(self.created_at),
             "updated_at": ensure_utc(self.updated_at),
         }
@@ -87,6 +101,13 @@ class EventVendor:
             budget_category=doc.get("budget_category"),
             booking_status=str(doc.get("booking_status") or "not_contacted"),
             notes=str(doc.get("notes") or ""),
+            included_services=[str(x) for x in (doc.get("included_services") or []) if str(x).strip()],
+            excluded_services=[str(x) for x in (doc.get("excluded_services") or []) if str(x).strip()],
+            cancellation_terms=str(doc.get("cancellation_terms") or ""),
+            additional_fees=str(doc.get("additional_fees") or ""),
+            quote_source_ref=str(doc.get("quote_source_ref") or ""),
+            quote_verified=bool(doc.get("quote_verified", False)),
+            decision_history=list(doc.get("decision_history") or []),
             created_at=ensure_utc(doc.get("created_at")) or datetime.now(timezone.utc),
             updated_at=ensure_utc(doc.get("updated_at")) or datetime.now(timezone.utc),
         )
@@ -106,6 +127,13 @@ class EventVendor:
             "budget_category": self.budget_category,
             "booking_status": self.booking_status,
             "notes": self.notes,
+            "included_services": list(self.included_services or []),
+            "excluded_services": list(self.excluded_services or []),
+            "cancellation_terms": self.cancellation_terms,
+            "additional_fees": self.additional_fees,
+            "quote_source_ref": self.quote_source_ref,
+            "quote_verified": bool(self.quote_verified),
+            "decision_history": list(self.decision_history or []),
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }

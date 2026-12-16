@@ -30,6 +30,10 @@ class Event:
     timezone: str = "UTC"
     currency: str = "USD"
     status: str = "draft"
+    style_vibe: str = ""
+    priorities: list[str] = field(default_factory=list)
+    custom_event_type: str = ""
+    special_requirements: list[str] = field(default_factory=list)
     id: uuid.UUID = field(default_factory=uuid.uuid4)
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -83,6 +87,10 @@ class Event:
             "budget_total": f"{self.budget_total:.2f}",
             "currency": self.currency.upper(),
             "status": self.status,
+            "style_vibe": self.style_vibe,
+            "priorities": list(self.priorities or []),
+            "custom_event_type": self.custom_event_type,
+            "special_requirements": list(self.special_requirements or []),
             "created_at": ensure_utc(self.created_at),
             "updated_at": ensure_utc(self.updated_at),
         }
@@ -105,6 +113,10 @@ class Event:
             ),
             currency=str(doc.get("currency") or "USD").upper(),
             status=str(doc.get("status") or "draft"),
+            style_vibe=str(doc.get("style_vibe") or ""),
+            priorities=[str(x) for x in (doc.get("priorities") or []) if str(x).strip()],
+            custom_event_type=str(doc.get("custom_event_type") or ""),
+            special_requirements=[str(x) for x in (doc.get("special_requirements") or []) if str(x).strip()],
             created_at=ensure_utc(doc.get("created_at")) or datetime.now(timezone.utc),
             updated_at=ensure_utc(doc.get("updated_at")) or datetime.now(timezone.utc),
         )
@@ -132,6 +144,10 @@ class Event:
             "budget_total": f"{Decimal(self.budget_total):.2f}",
             "currency": self.currency,
             "status": self.status,
+            "style_vibe": self.style_vibe,
+            "priorities": list(self.priorities or []),
+            "custom_event_type": self.custom_event_type,
+            "special_requirements": list(self.special_requirements or []),
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
         }

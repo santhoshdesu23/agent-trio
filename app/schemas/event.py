@@ -73,6 +73,10 @@ class EventCreateInput(BaseModel):
     guest_count: int
     budget_total: Decimal
     currency: str = Field(default="INR", min_length=3, max_length=3)
+    style_vibe: str = Field(default="", max_length=120)
+    priorities: list[str] = Field(default_factory=list, max_length=15)
+    custom_event_type: str = Field(default="", max_length=80)
+    special_requirements: list[str] = Field(default_factory=list, max_length=20)
 
     # Supported schedule inputs (either ISO start_at/end_at OR date + time/duration)
     event_date: date | None = None

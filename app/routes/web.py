@@ -305,11 +305,15 @@ def dashboard():
         "total_guests": total_guests,
         "budget_totals": budget_totals,
     }
+    from app.services.intelligence_service import build_command_center
+
+    command_center = build_command_center(user.id)
     return render_template(
         "dashboard/index.html",
         user=user,
         events=events,
         stats=stats,
+        command_center=command_center,
         event_type_labels=EVENT_TYPE_LABELS,
     )
 
@@ -328,11 +332,19 @@ def _load_owned_event_for_html(event_id: str, user_id):
         abort(404)
 
 
-def _extract_event_form_data(form) -> dict[str, str]:
+def _parse_csv_tags(raw: str) -> list[str]:
+    return [item.strip() for item in (raw or "").split(",") if item.strip()]
+
+
+def _extract_event_form_data(form) -> dict[str, Any]:
+    priorities_list = [p.strip() for p in form.getlist("priorities") if p.strip()]
+    priorities_text = _parse_csv_tags(form.get("priorities_text", ""))
+    merged_priorities = list(dict.fromkeys(priorities_list + priorities_text))
     return {
         "title": form.get("title", "").strip(),
         "description": form.get("description", "").strip(),
         "event_type": form.get("event_type", "conference").strip(),
+        "custom_event_type": form.get("custom_event_type", "").strip(),
         "event_date": form.get("event_date", "").strip(),
         "end_date": form.get("end_date", "").strip(),
         "start_time": form.get("start_time", "").strip(),
@@ -343,6 +355,10 @@ def _extract_event_form_data(form) -> dict[str, str]:
         "guest_count": form.get("guest_count", "").strip(),
         "budget_total": form.get("budget_total", "").strip(),
         "currency": (form.get("currency", "USD").strip() or "USD").upper(),
+        "style_vibe": form.get("style_vibe", "").strip(),
+        "priorities": merged_priorities,
+        "special_requirements_text": form.get("special_requirements", "").strip(),
+        "special_requirements": _parse_csv_tags(form.get("special_requirements", "")),
     }
 
 
@@ -366,6 +382,10 @@ def event_new():
         "guest_count": "",
         "budget_total": "",
         "currency": current_app.config.get("DEFAULT_EVENT_CURRENCY", "INR") or "INR",
+        "style_vibe": "",
+        "custom_event_type": "",
+        "priorities": [],
+        "special_requirements_text": "",
     }
 
     if request.method == "POST":
@@ -390,6 +410,10 @@ def event_new():
                 guest_count=form_data["guest_count"],
                 budget_total=form_data["budget_total"],
                 currency=raw_currency or default_currency,
+                style_vibe=form_data.get("style_vibe", ""),
+                custom_event_type=form_data.get("custom_event_type", ""),
+                priorities=list(form_data.get("priorities") or []),
+                special_requirements=list(form_data.get("special_requirements") or []),
             )
             event = create_event(user.id, payload)
             current_app.logger.info("Event created via UI id=%s owner=%s", event.id, user.id)
@@ -483,6 +507,10 @@ def event_edit(event_id: str):
         "guest_count": str(event.guest_count),
         "budget_total": f"{event.budget_total:.2f}",
         "currency": event.currency,
+        "style_vibe": event.style_vibe,
+        "custom_event_type": event.custom_event_type,
+        "priorities": list(event.priorities or []),
+        "special_requirements_text": ", ".join(event.special_requirements or []),
     }
 
     if request.method == "POST":
@@ -502,6 +530,10 @@ def event_edit(event_id: str):
                 guest_count=form_data["guest_count"],
                 budget_total=form_data["budget_total"],
                 currency=form_data["currency"],
+                style_vibe=form_data.get("style_vibe", ""),
+                custom_event_type=form_data.get("custom_event_type", ""),
+                priorities=list(form_data.get("priorities") or []),
+                special_requirements=list(form_data.get("special_requirements") or []),
             )
             update_event(event, user.id, payload)
             current_app.logger.info("Event updated via UI id=%s owner=%s", event.id, user.id)
@@ -579,3 +611,26 @@ def profile():
         password_errors=password_errors,
         timezones=_COMMON_TIMEZONES,
     )
+
+
+@web_bp.get("/events/<string:event_id>/report")
+@login_required
+def event_report_page(event_id: str):
+    """Printable comprehensive event summary report."""
+    from app.services.reporting_service import build_event_report
+
+    user = load_current_user()
+    _load_owned_event_for_html(event_id, user.id)
+    report = build_event_report(event_id, user.id)
+    return render_template("events/report.html", user=user, report=report)
+
+
+@web_bp.get("/shared/<string:token>")
+def shared_event_page(token: str):
+    """Public read-only shared event summary (access-controlled by server-side hashed token)."""
+    from app.services.reporting_service import get_shared_event_view
+
+    shared = get_shared_event_view(token)
+    if shared is None:
+        abort(404)
+    return render_template("events/shared.html", shared=shared)

@@ -149,3 +149,38 @@ class VendorStatusInput(BaseModel):
     """Validated booking status transition payload."""
 
     booking_status: BookingStatusType
+
+
+class VendorQuoteExtractionInput(BaseModel):
+    """Validated text/document input for AI-assisted vendor quote extraction."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    quote_text: str = Field(min_length=10, max_length=25000)
+    source_filename: str = Field(default="pasted_quote.txt", max_length=160)
+
+
+class VendorQuoteExtractionOutput(BaseModel):
+    """Structured AI extraction of a vendor quotation (never auto-verified)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    vendor_name: str | None = Field(default=None, max_length=200)
+    category: str | None = Field(default=None, max_length=100)
+    quoted_price: float | None = Field(default=None, ge=0.0, le=100000000.0)
+    currency: str | None = Field(default=None, max_length=3)
+    included_services: list[str] = Field(default_factory=list, max_length=30)
+    excluded_services: list[str] = Field(default_factory=list, max_length=30)
+    cancellation_terms: str = Field(default="", max_length=1000)
+    additional_fees: str = Field(default="", max_length=500)
+    confidence: Literal["high", "medium", "low"] = "medium"
+
+
+class VendorDecisionInput(BaseModel):
+    """Validated vendor decision payload (accept, reject, or verify_quote)."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    action: Literal["accept", "reject", "verify_quote"]
+    note: str = Field(default="", max_length=500)
+

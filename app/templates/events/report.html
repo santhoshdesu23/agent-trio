@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% from "components/_macros.html" import badge, macos_window_bar %}
+
+{% block title %}{{ report.event.title }} — Event Report{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{{ report.event.title }} — Event Report</h1>
+    <p class="page-subtitle">
+      {{ report.event.event_date }} to {{ report.event.end_date }} &middot; {{ report.event.location }} &middot; {{ report.event.guest_count }} guests
+    </p>
+  </div>
+  <div class="event-actions-group">
+    <button type="button" class="btn btn-primary btn-sm" onclick="window.print()">Print / Save PDF</button>
+    <a href="{{ url_for('web.event_detail', event_id=report.event.id) }}" class="btn btn-outline btn-sm">&larr; Back to Event Studio</a>
+  </div>
+</div>
+
+<section class="card macos-window" style="margin-bottom: 1.5rem;">
+  {{ macos_window_bar('Executive Summary & Readiness', badge_label='Score ' ~ report.readiness.score ~ '/100', badge_variant='info') }}
+  <div class="card-body">
+    <p><strong>Readiness Verdict:</strong> {{ report.readiness.verdict|replace('_', ' ')|title }}</p>
+    <p><strong>Budget Cap:</strong> {{ report.event.currency }} {{ report.event.budget_total }}</p>
+    {% if report.plan %}
+      <p><strong>Plan Version:</strong> v{{ report.plan.version_number }} ({{ report.plan.status|replace('_', ' ')|title }})</p>
+      <p><strong>Strategy:</strong> {{ report.plan.strategy_summary }}</p>
+    {% endif %}
+  </div>
+</section>
+
+{% if report.plan %}
+<section class="card macos-window" style="margin-bottom: 1.5rem;">
+  {{ macos_window_bar('Schedule (' ~ (report.plan.schedule_items|length) ~ ')') }}
+  <div class="card-body">
+    <div class="ai-table-wrap">
+      <table class="ai-table">
+        <thead><tr><th>Offset</th><th>Duration</th><th>Activity</th><th>Category</th><th>Owner</th></tr></thead>
+        <tbody>
+          {% for item in report.plan.schedule_items %}
+          <tr>
+            <td>+{{ item.start_offset_minutes }}m</td>
+            <td>{{ item.duration_minutes }}m</td>
+            <td>{{ item.title }}</td>
+            <td>{{ item.category }}</td>
+            <td>{{ item.assigned_role }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="card macos-window" style="margin-bottom: 1.5rem;">
+  {{ macos_window_bar('Budget Breakdown (' ~ (report.plan.budget_items|length) ~ ')') }}
+  <div class="card-body">
+    <div class="ai-table-wrap">
+      <table class="ai-table">
+        <thead><tr><th>Category</th><th>Estimated</th><th>Actual</th><th>Source</th></tr></thead>
+        <tbody>
+          {% for b in report.plan.budget_items %}
+          <tr>
+            <td>{{ b.category }}</td>
+            <td>{{ report.event.currency }} {{ b.estimated_amount }}</td>
+            <td>{{ (report.event.currency ~ ' ' ~ b.actual_amount) if b.actual_amount is not none else '—' }}</td>
+            <td>{{ b.price_source|replace('_', ' ')|title }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

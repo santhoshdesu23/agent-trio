@@ -1308,8 +1308,158 @@
 
       var addVendorBtn = createEl("button", "btn btn-secondary btn-sm", "+ Add Vendor");
       addVendorBtn.type = "button";
-      toolbar.appendChild(addVendorBtn);
+      var extractQuoteBtn = createEl("button", "btn btn-outline btn-sm", "Extract Quote (AI)");
+      extractQuoteBtn.type = "button";
+      var vToolbarActions = createEl("div", "workspace-row-actions");
+      vToolbarActions.appendChild(extractQuoteBtn);
+      vToolbarActions.appendChild(addVendorBtn);
+      toolbar.appendChild(vToolbarActions);
       vendorsPane.appendChild(toolbar);
+
+      // 3a. Inline AI Quote Extraction Panel
+      var quoteWrap = createEl("div", "workspace-inline-form is-hidden");
+      vendorsPane.appendChild(quoteWrap);
+
+      function openQuoteExtractor() {
+        quoteWrap.textContent = "";
+        quoteWrap.classList.remove("is-hidden");
+        quoteWrap.appendChild(createEl("h4", "", "Extract Vendor Quote (AI-Assisted)"));
+        quoteWrap.appendChild(createEl("p", "ai-checklist-meta", "Upload a .txt, .md, or .csv quote (max 512 KB) or paste quote text below. Extracted fields are unverified until you review and save."));
+
+        var fileGrp = createEl("div", "form-group");
+        var fileLbl = createEl("label", "form-label", "Quote file (.txt, .md, .csv)");
+        var fileInp = document.createElement("input");
+        fileInp.type = "file";
+        fileInp.accept = ".txt,.md,.csv";
+        fileInp.className = "form-input";
+        fileGrp.appendChild(fileLbl);
+        fileGrp.appendChild(fileInp);
+        quoteWrap.appendChild(fileGrp);
+
+        var textGrp = createEl("div", "form-group");
+        var textLbl = createEl("label", "form-label", "Or paste quote text");
+        var textInp = document.createElement("textarea");
+        textInp.rows = 4;
+        textInp.className = "form-textarea";
+        textInp.placeholder = "Paste vendor quote, pricing, inclusions, and cancellation terms...";
+        textGrp.appendChild(textLbl);
+        textGrp.appendChild(textInp);
+        quoteWrap.appendChild(textGrp);
+
+        var previewBox = createEl("div", "ai-output-box is-hidden");
+        previewBox.style.marginTop = "0.75rem";
+        quoteWrap.appendChild(previewBox);
+
+        var qBtns = createEl("div", "workspace-form-actions");
+        var qCloseBtn = createEl("button", "btn btn-outline btn-sm", "Close");
+        qCloseBtn.type = "button";
+        qCloseBtn.addEventListener("click", function () { quoteWrap.classList.add("is-hidden"); });
+        var qRunBtn = createEl("button", "btn btn-primary btn-sm", "Extract Details");
+        qRunBtn.type = "button";
+        qRunBtn.addEventListener("click", function () {
+          var selectedFile = fileInp.files && fileInp.files[0];
+          var rawText = (textInp.value || "").trim();
+          var fetchOpts = null;
+          if (selectedFile) {
+            var ext = (selectedFile.name.split(".").pop() || "").toLowerCase();
+            if (["txt", "md", "csv"].indexOf(ext) === -1) {
+              showFeedback("Only .txt, .md, and .csv quote files are supported.", true);
+              return;
+            }
+            if (selectedFile.size > 524288) {
+              showFeedback("Quote file exceeds the 512 KB limit.", true);
+              return;
+            }
+            var fd = new FormData();
+            fd.append("quote_file", selectedFile);
+            fetchOpts = {
+              method: "POST",
+              headers: { "Accept": "application/json", "X-CSRFToken": getCsrfToken() },
+              body: fd
+            };
+          } else if (rawText.length >= 10) {
+            fetchOpts = {
+              method: "POST",
+              headers: { "Accept": "application/json", "Content-Type": "application/json", "X-CSRFToken": getCsrfToken() },
+              body: JSON.stringify({ quote_text: rawText })
+            };
+          } else {
+            showFeedback("Please select a quote file or paste at least 10 characters.", true);
+            return;
+          }
+
+          qRunBtn.disabled = true;
+          fetch(vendorsUrl + "/extract-quote", fetchOpts)
+            .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, body: b }; }); })
+            .then(function (res) {
+              if (!res.ok) {
+                showFeedback((res.body && res.body.error && res.body.error.message) || "Quote extraction failed.", true);
+                return;
+              }
+              var ex = res.body && res.body.data && res.body.data.extracted_quote;
+              if (!ex) return;
+              previewBox.textContent = "";
+              previewBox.classList.remove("is-hidden");
+              var hdr = createEl("div", "ai-checklist-row");
+              hdr.appendChild(createEl("strong", "", (ex.vendor_name || "Extracted Vendor") + " (" + (ex.category || "General") + ")"));
+              hdr.appendChild(createEl("span", "badge badge-warning", "Unverified AI Extraction · " + String(ex.confidence || "medium").toUpperCase()));
+              previewBox.appendChild(hdr);
+              if (ex.quoted_price !== null && ex.quoted_price !== undefined) {
+                previewBox.appendChild(createEl("p", "", "Quoted Price: " + (ex.currency || eventCurrency) + " " + ex.quoted_price));
+              }
+              if (Array.isArray(ex.included_services) && ex.included_services.length) {
+                previewBox.appendChild(createEl("p", "ai-checklist-meta", "Included: " + ex.included_services.join(", ")));
+              }
+              if (Array.isArray(ex.excluded_services) && ex.excluded_services.length) {
+                previewBox.appendChild(createEl("p", "ai-checklist-meta", "Excluded: " + ex.excluded_services.join(", ")));
+              }
+              if (ex.cancellation_terms) {
+                previewBox.appendChild(createEl("p", "ai-checklist-meta", "Cancellation: " + ex.cancellation_terms));
+              }
+              if (ex.additional_fees) {
+                previewBox.appendChild(createEl("p", "ai-checklist-meta", "Additional Fees: " + ex.additional_fees));
+              }
+              var saveExtBtn = createEl("button", "btn btn-secondary btn-xs", "Save as Vendor (Unverified)");
+              saveExtBtn.type = "button";
+              saveExtBtn.style.marginTop = "0.5rem";
+              saveExtBtn.addEventListener("click", function () {
+                saveExtBtn.disabled = true;
+                var newVendorPayload = {
+                  name: ex.vendor_name || "Extracted Vendor",
+                  category: ex.category || "General",
+                  currency: (ex.currency || eventCurrency || "INR").toUpperCase(),
+                  booking_status: ex.quoted_price !== null && ex.quoted_price !== undefined ? "quotation_received" : "contacted",
+                  notes: [ex.cancellation_terms ? ("Cancellation: " + ex.cancellation_terms) : "", ex.additional_fees ? ("Fees: " + ex.additional_fees) : ""].filter(Boolean).join(" | ")
+                };
+                if (ex.quoted_price !== null && ex.quoted_price !== undefined) {
+                  newVendorPayload.quoted_price = String(ex.quoted_price);
+                }
+                fetch(vendorsUrl, {
+                  method: "POST",
+                  headers: { "Accept": "application/json", "Content-Type": "application/json", "X-CSRFToken": getCsrfToken() },
+                  body: JSON.stringify(newVendorPayload)
+                })
+                  .then(function (vr) { return vr.json().then(function (vb) { return { ok: vr.ok, body: vb }; }); })
+                  .then(function (vres) {
+                    if (vres.ok) {
+                      showFeedback("Vendor saved from quote extraction (unverified).", false);
+                      loadVendors();
+                    } else {
+                      showFeedback((vres.body && vres.body.error && vres.body.error.message) || "Could not save extracted vendor.", true);
+                    }
+                  })
+                  .finally(function () { saveExtBtn.disabled = false; });
+              });
+              previewBox.appendChild(saveExtBtn);
+            })
+            .catch(function () { showFeedback("Network error extracting quote.", true); })
+            .finally(function () { qRunBtn.disabled = false; });
+        });
+        qBtns.appendChild(qCloseBtn);
+        qBtns.appendChild(qRunBtn);
+        quoteWrap.appendChild(qBtns);
+      }
+      extractQuoteBtn.addEventListener("click", openQuoteExtractor);
 
       // 3. Inline Add/Edit Vendor Form
       var vFormWrap = createEl("div", "workspace-inline-form is-hidden");
@@ -1445,6 +1595,13 @@
           if (v.notes) {
             tdName.appendChild(createEl("div", "ai-checklist-meta", v.notes));
           }
+          if (v.quote_verified) {
+            tdName.appendChild(createEl("span", "badge badge-success", "Verified Quote"));
+          }
+          if (Array.isArray(v.decision_history) && v.decision_history.length) {
+            var lastDec = v.decision_history[v.decision_history.length - 1];
+            tdName.appendChild(createEl("div", "ai-checklist-meta", "Last decision: " + String(lastDec.action || "").replace(/_/g, " ") + " (" + String(lastDec.decided_at || "").slice(0, 10) + ")"));
+          }
           tr.appendChild(tdName);
           tr.appendChild(createEl("td", "", v.category));
           tr.appendChild(createEl("td", "tabular-nums", v.quoted_price !== null ? (v.currency + " " + v.quoted_price) : "No quote"));
@@ -1482,7 +1639,32 @@
           var contactParts = [v.contact_person, v.email, v.phone].filter(Boolean);
           tr.appendChild(createEl("td", "", contactParts.length ? contactParts.join(" · ") : "—"));
 
-          var tdAct = document.createElement("td", "workspace-row-actions");
+          var tdAct = createEl("td", "workspace-row-actions");
+          function sendVendorDecision(actionName) {
+            fetch(vendorsUrl + "/" + v.id + "/decision", {
+              method: "POST",
+              headers: { "Accept": "application/json", "Content-Type": "application/json", "X-CSRFToken": getCsrfToken() },
+              body: JSON.stringify({ action: actionName })
+            })
+              .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, body: b }; }); })
+              .then(function (res) {
+                if (res.ok) {
+                  showFeedback("Vendor decision recorded: " + actionName.replace(/_/g, " ") + ".", false);
+                  loadVendors();
+                } else {
+                  showFeedback((res.body && res.body.error && res.body.error.message) || "Decision failed.", true);
+                }
+              });
+          }
+          var acceptVBtn = createEl("button", "btn btn-primary btn-xs", "Accept");
+          acceptVBtn.type = "button";
+          acceptVBtn.addEventListener("click", function () { sendVendorDecision("accept"); });
+          var rejectVBtn = createEl("button", "btn btn-outline btn-xs", "Reject");
+          rejectVBtn.type = "button";
+          rejectVBtn.addEventListener("click", function () { sendVendorDecision("reject"); });
+          var verifyVBtn = createEl("button", "btn btn-outline btn-xs", "Verify Quote");
+          verifyVBtn.type = "button";
+          verifyVBtn.addEventListener("click", function () { sendVendorDecision("verify_quote"); });
           var editVBtn = createEl("button", "btn btn-secondary btn-xs", "Edit");
           editVBtn.type = "button";
           editVBtn.addEventListener("click", function () { openVendorForm(v); });
@@ -1498,6 +1680,9 @@
               loadVendors();
             });
           });
+          tdAct.appendChild(acceptVBtn);
+          tdAct.appendChild(rejectVBtn);
+          if (!v.quote_verified) tdAct.appendChild(verifyVBtn);
           tdAct.appendChild(editVBtn);
           tdAct.appendChild(delVBtn);
           tr.appendChild(tdAct);
@@ -1965,6 +2150,66 @@
 
     var activePollTimer = null;
     var activePollInFlight = false;
+    var cancelRunBtn = document.getElementById("ai-cancel-run-btn");
+    var activeRunId = cancelRunBtn ? (cancelRunBtn.getAttribute("data-active-run-id") || "") : "";
+    var cancelInFlight = false;
+
+    function syncCancelButton(runId, isActive) {
+      if (!cancelRunBtn) return;
+      if (runId) activeRunId = runId;
+      if (isActive && activeRunId) {
+        cancelRunBtn.classList.remove("is-hidden");
+        cancelRunBtn.disabled = cancelInFlight;
+      } else {
+        cancelRunBtn.classList.add("is-hidden");
+        cancelRunBtn.disabled = false;
+      }
+    }
+
+    if (cancelRunBtn) {
+      cancelRunBtn.addEventListener("click", function () {
+        if (!activeRunId || cancelInFlight) return;
+        var tpl = cancelRunBtn.getAttribute("data-cancel-url-template") || "";
+        var cancelUrl = tpl.replace("__RUN_ID__", encodeURIComponent(activeRunId));
+        if (!cancelUrl) return;
+        cancelInFlight = true;
+        cancelRunBtn.disabled = true;
+        fetch(cancelUrl, {
+          method: "POST",
+          headers: {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "X-CSRFToken": getCsrfToken()
+          },
+          body: JSON.stringify({})
+        })
+          .then(function (r) { return r.json().then(function (b) { return { ok: r.ok, body: b }; }); })
+          .then(function (res) {
+            if (res.ok && res.body && res.body.data && res.body.data.run) {
+              var cancelledRun = res.body.data.run;
+              stopActiveRunPolling();
+              if (spinner) spinner.classList.add("is-hidden");
+              triggerBtn.disabled = false;
+              if (labelEl) labelEl.textContent = "Retry Planning";
+              syncCancelButton("", false);
+              updateAgentCardsFromRun(cancelledRun, null);
+              if (stageSummaryEl) stageSummaryEl.textContent = "AI planning run was cancelled.";
+              refreshHistory();
+              showFeedback("AI planning run was cancelled.", false);
+            } else {
+              showFeedback((res.body && res.body.error && res.body.error.message) || "Unable to cancel run.", true);
+              syncCancelButton(activeRunId, true);
+            }
+          })
+          .catch(function () {
+            showFeedback("Network error while cancelling run.", true);
+          })
+          .finally(function () {
+            cancelInFlight = false;
+            if (cancelRunBtn) cancelRunBtn.disabled = false;
+          });
+      });
+    }
 
     function stopActiveRunPolling() {
       if (activePollTimer) {
@@ -1985,10 +2230,12 @@
           }
           var latestRun = payload.data.runs[0];
           if (latestRun.status === "pending" || latestRun.status === "running") {
+            syncCancelButton(latestRun.id, true);
             updateAgentCardsFromRun(latestRun, null);
             return;
           }
 
+          syncCancelButton("", false);
           stopActiveRunPolling();
           if (spinner) spinner.classList.add("is-hidden");
           triggerBtn.disabled = false;
@@ -2019,6 +2266,11 @@
                   refreshHistory();
                 });
             }
+          } else if (latestRun.status === "cancelled") {
+            if (labelEl) labelEl.textContent = "Retry Planning";
+            updateAgentCardsFromRun(latestRun, null);
+            if (stageSummaryEl) stageSummaryEl.textContent = "AI planning run was cancelled.";
+            refreshHistory();
           } else if (latestRun.status === "failed") {
             if (labelEl) labelEl.textContent = "Retry Planning";
             updateAgentCardsFromRun(latestRun, null);
@@ -2222,6 +2474,20 @@
     if (!form) return;
 
     var startDateEl = form.querySelector("#event_date");
+    var eventTypeEl = form.querySelector("#event_type");
+    var customWrap = document.getElementById("custom-event-type-wrap");
+    if (eventTypeEl && customWrap) {
+      var syncCustomType = function () {
+        if (eventTypeEl.value === "other") {
+          customWrap.classList.remove("is-hidden");
+        } else {
+          customWrap.classList.add("is-hidden");
+        }
+      };
+      eventTypeEl.addEventListener("change", syncCustomType);
+      syncCustomType();
+    }
+
     var endDateEl = form.querySelector("#end_date");
     if (startDateEl && endDateEl) {
       var syncEndMin = function () {
@@ -2295,6 +2561,155 @@
     });
   }
 
+  function initIntelligenceTab() {
+    var risksBox = document.getElementById("intel-risks-box");
+    var approvalsList = document.getElementById("intel-approvals-list");
+    var simBtn = document.getElementById("intel-sim-btn");
+    var simOut = document.getElementById("intel-sim-output");
+    var shareBtn = document.getElementById("intel-share-btn");
+    var revokeBtn = document.getElementById("intel-revoke-share-btn");
+    var shareOut = document.getElementById("intel-share-output");
+    var approveBtn = document.getElementById("intel-approve-btn");
+    var approveInput = document.getElementById("intel-approval-summary");
+    if (!risksBox && !simBtn) return;
+
+    function getCsrf() {
+      var m = document.querySelector('meta[name="csrf-token"]');
+      return m ? m.getAttribute("content") : "";
+    }
+
+    function loadIntel() {
+      var intelUrl = risksBox && risksBox.getAttribute("data-intel-url");
+      if (!intelUrl) return;
+      fetch(intelUrl, { headers: { Accept: "application/json" } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (payload) {
+          if (!payload || !payload.data) return;
+          var d = payload.data;
+          risksBox.textContent = "";
+          var h = document.createElement("h4");
+          h.textContent = "Event Risk Intelligence & Cost Forecast";
+          risksBox.appendChild(h);
+
+          var f = d.forecast || {};
+          var fp = document.createElement("p");
+          fp.textContent = "Projected Final Total: " + (f.currency || "") + " " + (f.projected_final_total || "0.00") + " (" + (f.label || "Estimate") + ")";
+          risksBox.appendChild(fp);
+
+          var risks = d.risks || [];
+          if (!risks.length) {
+            var okP = document.createElement("p");
+            okP.className = "ai-checklist-meta";
+            okP.textContent = "No active risks detected.";
+            risksBox.appendChild(okP);
+          } else {
+            var ul = document.createElement("ul");
+            risks.forEach(function (rk) {
+              var li = document.createElement("li");
+              li.textContent = "[" + String(rk.severity || "").toUpperCase() + "] " + rk.title + " — " + rk.detail;
+              ul.appendChild(li);
+            });
+            risksBox.appendChild(ul);
+          }
+
+          if (approvalsList) {
+            var apps = d.approvals || [];
+            approvalsList.textContent = "";
+            if (!apps.length) {
+              approvalsList.textContent = "No approvals recorded yet.";
+            } else {
+              var aul = document.createElement("ul");
+              apps.forEach(function (ap) {
+                var ali = document.createElement("li");
+                ali.textContent = ap.approved_by_name + ": " + ap.summary + " (" + String(ap.approved_at || "").slice(0, 10) + ")";
+                aul.appendChild(ali);
+              });
+              approvalsList.appendChild(aul);
+            }
+          }
+        })
+        .catch(function () {});
+    }
+
+    loadIntel();
+
+    if (simBtn && simOut) {
+      simBtn.addEventListener("click", function () {
+        var url = simBtn.getAttribute("data-sim-url");
+        if (!url) return;
+        fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRFToken": getCsrf() },
+          body: JSON.stringify({
+            guest_count_delta: Number(document.getElementById("sim-guest-delta").value || 0),
+            budget_delta: String(document.getElementById("sim-budget-delta").value || "0"),
+            duration_days_delta: Number(document.getElementById("sim-days-delta").value || 0),
+          }),
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (payload) {
+            var s = payload && payload.data && payload.data.simulation && payload.data.simulation.simulated;
+            if (!s) return;
+            simOut.textContent = "Simulated: " + s.guest_count + " guests · Cap " + payload.data.simulation.currency + " " + s.budget_total + " · Est. w/ Contingency " + s.projected_total_with_contingency + " · Remaining " + s.projected_remaining + " (" + s.cost_per_guest + "/guest)";
+          })
+          .catch(function () {});
+      });
+    }
+
+    if (shareBtn && shareOut) {
+      shareBtn.addEventListener("click", function () {
+        fetch(shareBtn.getAttribute("data-share-url"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRFToken": getCsrf() },
+          body: JSON.stringify({ expires_days: 7 }),
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (payload) {
+            var sh = payload && payload.data && payload.data.share;
+            if (sh && sh.share_url) {
+              shareOut.textContent = "Read-only share URL: " + window.location.origin + sh.share_url;
+            }
+          })
+          .catch(function () {});
+      });
+    }
+
+    if (revokeBtn && shareOut) {
+      revokeBtn.addEventListener("click", function () {
+        fetch(revokeBtn.getAttribute("data-share-url"), {
+          method: "DELETE",
+          headers: { "X-CSRFToken": getCsrf() },
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (payload) {
+            var cnt = payload && payload.data ? payload.data.revoked_count : 0;
+            shareOut.textContent = "Revoked " + cnt + " active share link(s).";
+          })
+          .catch(function () {});
+      });
+    }
+
+    if (approveBtn && approveInput) {
+      approveBtn.addEventListener("click", function () {
+        var summary = (approveInput.value || "").trim();
+        if (summary.length < 4) return;
+        fetch(approveBtn.getAttribute("data-approve-url"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRFToken": getCsrf() },
+          body: JSON.stringify({ action_type: "plan_decision", summary: summary }),
+        })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (payload) {
+            if (payload && payload.data && payload.data.approval) {
+              approveInput.value = "";
+              loadIntel();
+            }
+          })
+          .catch(function () {});
+      });
+    }
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initPasswordToggles();
     initMobileNav();
@@ -2307,5 +2722,6 @@
     initStudioTabs();
     initAiStudio();
     initEventPrefill();
+    initIntelligenceTab();
   });
 })();

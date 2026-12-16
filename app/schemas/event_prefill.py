@@ -54,5 +54,7 @@ class EventPrefillOutput(BaseModel):
     guest_count: int | None = Field(default=None, ge=1, le=100000)
     budget_total: float | None = Field(default=None, gt=0.0, le=999999999.99)
     description: str = Field(default="", max_length=5000)
+    style_vibe: str | None = Field(default=None, max_length=120)
+    priorities: list[str] = Field(default_factory=list, max_length=10)
     additional_requirements: list[str] = Field(default_factory=list, max_length=15)
     ambiguity_notes: list[str] = Field(default_factory=list, max_length=10)

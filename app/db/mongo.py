@@ -190,6 +190,25 @@ class MongoManager:
             ],
         )
 
+        # 8. event_shares
+        _ensure_standard(
+            "event_shares",
+            [
+                ([("id", ASCENDING)], "uq_event_shares_id", True),
+                ([("token_hash", ASCENDING)], "uq_event_shares_token_hash", True),
+                ([("event_id", ASCENDING), ("revoked", ASCENDING)], "ix_event_shares_event_revoked", False),
+            ],
+        )
+
+        # 9. event_approvals
+        _ensure_standard(
+            "event_approvals",
+            [
+                ([("id", ASCENDING)], "uq_event_approvals_id", True),
+                ([("event_id", ASCENDING), ("approved_at", DESCENDING)], "ix_event_approvals_event_time", False),
+            ],
+        )
+
 
 def _create_partial_index_safe(
     collection,

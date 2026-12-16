@@ -124,6 +124,17 @@
         </span>
       </button>
 
+      <button
+        type="button"
+        id="ai-cancel-run-btn"
+        class="btn btn-danger btn-sm btn-block {% if not is_run_active %}is-hidden{% endif %}"
+        style="margin-top: 0.5rem;"
+        data-active-run-id="{{ latest_run.id if is_run_active else '' }}"
+        data-cancel-url-template="{{ url_for('api_v1.api_cancel_event_ai_run', event_id=event.id, run_id='__RUN_ID__') }}"
+      >
+        Cancel Planning Run
+      </button>
+
       {% if not ai_ready %}
         <p class="ai-config-hint" role="status">
           Automated plan generation is currently unavailable until workspace credentials are configured by an administrator.
@@ -368,6 +379,9 @@
       </button>
       <button type="button" class="studio-tab" role="tab" aria-selected="false" data-studio-tab="history">
         Draft History
+      </button>
+      <button type="button" class="studio-tab" role="tab" aria-selected="false" data-studio-tab="intelligence">
+        Intelligence &amp; Reports
       </button>
     </div>
 
@@ -714,6 +728,54 @@
             <p class="empty-state-text">No planning activity recorded yet for this event.</p>
           </div>
         {% endif %}
+      </div>
+
+      <div class="studio-pane" data-studio-pane="intelligence" id="ai-pane-intelligence" role="tabpanel">
+        <div class="ai-outputs-grid">
+          <div class="ai-output-box">
+            <h4>Exports &amp; Printable Report</h4>
+            <div class="assistant-examples">
+              <a class="btn btn-outline btn-xs" href="{{ url_for('web.event_report_page', event_id=event.id) }}">Printable Report</a>
+              <a class="btn btn-outline btn-xs" href="{{ url_for('api_v1.api_export_schedule_md', event_id=event.id) }}">Schedule (.md)</a>
+              <a class="btn btn-outline btn-xs" href="{{ url_for('api_v1.api_export_schedule_ics', event_id=event.id) }}">Schedule (.ics)</a>
+              <a class="btn btn-outline btn-xs" href="{{ url_for('api_v1.api_export_budget_csv', event_id=event.id) }}">Budget (.csv)</a>
+              <a class="btn btn-outline btn-xs" href="{{ url_for('api_v1.api_export_checklist_csv', event_id=event.id) }}">Checklist (.csv)</a>
+              <a class="btn btn-outline btn-xs" href="{{ url_for('api_v1.api_export_checklist_ics', event_id=event.id) }}">Checklist (.ics)</a>
+            </div>
+            <div style="margin-top: 0.75rem;">
+              <button type="button" class="btn btn-secondary btn-xs" id="intel-share-btn" data-share-url="{{ url_for('api_v1.api_create_share_link', event_id=event.id) }}">Create Read-Only Share Link</button>
+              <button type="button" class="btn btn-outline btn-xs" id="intel-revoke-share-btn" data-share-url="{{ url_for('api_v1.api_revoke_share_link', event_id=event.id) }}">Revoke Share Links</button>
+              <p id="intel-share-output" class="ai-checklist-meta" style="margin-top: 0.5rem;"></p>
+            </div>
+          </div>
+
+          <div class="ai-output-box">
+            <h4>What-If Scenario Simulator (Isolated)</h4>
+            <p class="ai-checklist-meta">Simulate changes without modifying your saved plan.</p>
+            <div class="form-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem;">
+              <label class="ai-checklist-meta">Guest Delta <input type="number" id="sim-guest-delta" class="form-input" value="25"></label>
+              <label class="ai-checklist-meta">Budget Delta <input type="number" id="sim-budget-delta" class="form-input" value="0"></label>
+              <label class="ai-checklist-meta">Days Delta <input type="number" id="sim-days-delta" class="form-input" value="0"></label>
+            </div>
+            <button type="button" class="btn btn-primary btn-xs" id="intel-sim-btn" data-sim-url="{{ url_for('api_v1.api_simulate_what_if', event_id=event.id) }}" style="margin-top: 0.5rem;">Run Simulation</button>
+            <div id="intel-sim-output" class="ai-checklist-meta" style="margin-top: 0.5rem;"></div>
+          </div>
+        </div>
+
+        <div class="ai-outputs-grid" style="margin-top: 1rem;">
+          <div class="ai-output-box" id="intel-risks-box" data-intel-url="{{ url_for('api_v1.api_get_event_intelligence', event_id=event.id) }}">
+            <h4>Event Risk Intelligence &amp; Cost Forecast</h4>
+            <p class="ai-checklist-meta">Loading live risk analysis and cost forecast...</p>
+          </div>
+          <div class="ai-output-box">
+            <h4>Human Approvals</h4>
+            <div id="intel-approvals-list" class="ai-checklist-meta">No approvals recorded yet.</div>
+            <div style="margin-top: 0.5rem; display: flex; gap: 0.5rem;">
+              <input type="text" id="intel-approval-summary" class="form-input" placeholder="Approval note (e.g., Approved catering budget cap)">
+              <button type="button" class="btn btn-secondary btn-xs" id="intel-approve-btn" data-approve-url="{{ url_for('api_v1.api_create_approval', event_id=event.id) }}">Record Approval</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
