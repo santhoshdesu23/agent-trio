@@ -509,7 +509,7 @@ def test_prefill_eight_field_missing_detection_and_end_to_end_submission(app, cl
     resp_missing = client.post(
         "/api/v1/events/prefill",
         headers={"X-CSRFToken": token},
-        json={"description": "Planning a small meetup on February 15."},
+        json={"description": "Planning an upcoming gathering on February 15."},
     )
     assert resp_missing.status_code == 200
     p_missing = resp_missing.get_json()["data"]["prefill"]
@@ -591,3 +591,239 @@ def test_prefill_eight_field_missing_detection_and_end_to_end_submission(app, cl
         ev = get_mongo_db()["events"].find_one({"id": event_id})
         assert ev is not None
         assert ev["title"] == "January Tech Workshop"
+
+
+def test_prefill_comprehensive_english_hinglish_currency_dates_and_fallbacks(app, client, csrf_client, monkeypatch):
+    import httpx
+    from app.ai.gemini_client import GeminiClient, build_gemini_response_schema
+    from app.ai.key_pool import ProviderKeyPool
+    from app.ai.router import ProviderRouterClient
+    import app.services.event_prefill_service as prefill_svc
+
+    # Gemini responseSchema must require all declared properties so Gemini cannot stop at {"title": null}.
+    gemini_schema = build_gemini_response_schema(EventPrefillOutput)
+    assert set(gemini_schema.get("required") or []) == set(gemini_schema["properties"].keys())
+
+    token = _register_and_login(client, csrf_client, email="comprehensive_prefill@example.com")
+
+    # 1. Complete English description (with style_vibe, priorities, special_requirements)
+    def gemini_english(url, **kwargs):
+        return _gemini_prefill_http_ok(
+            url,
+            {
+                "title": "Hyderabad Wedding Celebration",
+                "event_type": "wedding",
+                "custom_event_type": None,
+                "event_date": "2027-03-20",
+                "end_date": None,
+                "location": "Hyderabad",
+                "guest_count": 500,
+                "budget_total": 1500000.0,
+                "description": "Grand wedding ceremony with premium catering and live music.",
+                "style_vibe": "Royal traditional",
+                "priorities": ["Catering", "Venue & Decor", "Live Photography"],
+                "additional_requirements": ["Wheelchair access", "Valet parking"],
+                "ambiguity_notes": [],
+            },
+        )
+
+    monkeypatch.setattr(
+        prefill_svc,
+        "build_ai_router_from_config",
+        lambda cfg: ProviderRouterClient(
+            gemini_client=GeminiClient(http_post_fn=gemini_english),
+            groq_client=None,
+            key_pools={"gemini": ProviderKeyPool("gemini", [("GEMINI_API_KEY", "AIza_c_1")]), "groq": ProviderKeyPool("groq", [])},
+        ),
+    )
+    r1 = client.post(
+        "/api/v1/events/prefill",
+        headers={"X-CSRFToken": token},
+        json={"description": "Wedding in Hyderabad, 500 people, 15 lakh budget, March 20, 2027, royal traditional vibe, wheelchair access and valet parking."},
+    )
+    assert r1.status_code == 200
+    p1 = r1.get_json()["data"]["prefill"]
+    assert p1["fields"]["title"] == "Hyderabad Wedding Celebration"
+    assert p1["fields"]["event_type"] == "wedding"
+    assert p1["fields"]["event_date"] == "2027-03-20"
+    assert p1["fields"]["location"] == "Hyderabad"
+    assert p1["fields"]["guest_count"] == 500
+    assert p1["fields"]["budget_total"] == "1500000.00"
+    assert p1["fields"]["style_vibe"] == "Royal traditional"
+    assert p1["fields"]["priorities"] == ["Catering", "Venue & Decor", "Live Photography"]
+    assert p1["fields"]["additional_requirements"] == ["Wheelchair access", "Valet parking"]
+    assert p1["missing_fields"] == []
+
+    # 2. Complete Hinglish description + deterministic recovery when AI omits fields
+    def gemini_partial_ai(url, **kwargs):
+        # Simulate an AI response that only extracted title, leaving the rest null.
+        return _gemini_prefill_http_ok(
+            url,
+            {
+                "title": "Delhi Shaadi Function",
+                "event_type": None,
+                "custom_event_type": None,
+                "event_date": None,
+                "end_date": None,
+                "location": None,
+                "guest_count": None,
+                "budget_total": None,
+                "description": "Sangeet aur dinner with 350 log.",
+                "style_vibe": None,
+                "priorities": [],
+                "additional_requirements": [],
+                "ambiguity_notes": [],
+            },
+        )
+
+    monkeypatch.setattr(
+        prefill_svc,
+        "build_ai_router_from_config",
+        lambda cfg: ProviderRouterClient(
+            gemini_client=GeminiClient(http_post_fn=gemini_partial_ai),
+            groq_client=None,
+            key_pools={"gemini": ProviderKeyPool("gemini", [("GEMINI_API_KEY", "AIza_c_2")]), "groq": ProviderKeyPool("groq", [])},
+        ),
+    )
+    r2 = client.post(
+        "/api/v1/events/prefill",
+        headers={"X-CSRFToken": token},
+        json={"description": "Shaadi function in Delhi, around 350 log, 15L budget, Two-day event from March 20 to 21, 2027."},
+    )
+    assert r2.status_code == 200
+    p2 = r2.get_json()["data"]["prefill"]
+    assert p2["fields"]["event_type"] == "wedding"
+    assert p2["fields"]["location"] == "Delhi"
+    assert p2["fields"]["guest_count"] == 350
+    assert p2["fields"]["budget_total"] == "1500000.00"
+    assert p2["fields"]["event_date"] == "2027-03-20"
+    assert p2["fields"]["end_date"] == "2027-03-21"
+    assert p2["missing_fields"] == []
+
+    # 3. Partial description (missing event_type and location) -> never invented
+    def gemini_missing_loc_type(url, **kwargs):
+        return _gemini_prefill_http_ok(
+            url,
+            {
+                "title": "Team Celebration",
+                "event_type": None,
+                "custom_event_type": None,
+                "event_date": "2027-06-10",
+                "end_date": None,
+                "location": None,
+                "guest_count": 40,
+                "budget_total": 150000.0,
+                "description": "Celebration dinner.",
+                "style_vibe": None,
+                "priorities": [],
+                "additional_requirements": [],
+                "ambiguity_notes": [],
+            },
+        )
+
+    monkeypatch.setattr(
+        prefill_svc,
+        "build_ai_router_from_config",
+        lambda cfg: ProviderRouterClient(
+            gemini_client=GeminiClient(http_post_fn=gemini_missing_loc_type),
+            groq_client=None,
+            key_pools={"gemini": ProviderKeyPool("gemini", [("GEMINI_API_KEY", "AIza_c_3")]), "groq": ProviderKeyPool("groq", [])},
+        ),
+    )
+    r3 = client.post(
+        "/api/v1/events/prefill",
+        headers={"X-CSRFToken": token},
+        json={"description": "Team Celebration on June 10, 2027 for 40 guests with ₹1,50,000 budget."},
+    )
+    assert r3.status_code == 200
+    p3 = r3.get_json()["data"]["prefill"]
+    assert p3["fields"]["event_type"] is None
+    assert p3["fields"]["location"] is None
+    assert "Event type" in p3["missing_fields"]
+    assert "Location" in p3["missing_fields"]
+
+    # 4. Indian currency formats and invalid negative guest/budget rejection
+    parsed_inr = EventPrefillOutput(
+        title="Gala",
+        event_type="gala",
+        guest_count="-50",
+        budget_total="₹15,00,000",
+    )
+    assert parsed_inr.guest_count is None
+    assert parsed_inr.budget_total == 1500000.0
+    parsed_neg_budget = EventPrefillOutput(title="Test", budget_total="-5000")
+    assert parsed_neg_budget.budget_total is None
+
+    # 5. Malformed AI JSON response -> clean 502 error
+    def gemini_malformed(url, **kwargs):
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "{not valid json"}]}}]},
+        )
+
+    monkeypatch.setattr(
+        prefill_svc,
+        "build_ai_router_from_config",
+        lambda cfg: ProviderRouterClient(
+            gemini_client=GeminiClient(http_post_fn=gemini_malformed),
+            groq_client=None,
+            key_pools={"gemini": ProviderKeyPool("gemini", [("GEMINI_API_KEY", "AIza_c_4")]), "groq": ProviderKeyPool("groq", [])},
+        ),
+    )
+    r_malformed = client.post(
+        "/api/v1/events/prefill",
+        headers={"X-CSRFToken": token},
+        json={"description": "Conference in Mumbai for 100 people."},
+    )
+    assert r_malformed.status_code == 502
+    assert r_malformed.get_json()["error"]["code"] == "AI_INVALID_OUTPUT"
+
+    # 6. AI provider failure (timeout) -> clean 504 error
+    def gemini_timeout(url, **kwargs):
+        raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr(
+        prefill_svc,
+        "build_ai_router_from_config",
+        lambda cfg: ProviderRouterClient(
+            gemini_client=GeminiClient(http_post_fn=gemini_timeout),
+            groq_client=None,
+            key_pools={"gemini": ProviderKeyPool("gemini", [("GEMINI_API_KEY", "AIza_c_5")]), "groq": ProviderKeyPool("groq", [])},
+        ),
+    )
+    r_timeout = client.post(
+        "/api/v1/events/prefill",
+        headers={"X-CSRFToken": token},
+        json={"description": "Conference in Mumbai for 100 people."},
+    )
+    assert r_timeout.status_code == 504
+    assert r_timeout.get_json()["error"]["code"] == "AI_TIMEOUT"
+
+    # 7. Verify frontend form HTML & main.js support all extracted fields and repeated non-destructive edits
+    form_html = client.get("/events/new").get_data(as_text=True)
+    for field_id in (
+        'id="title"',
+        'id="event_type"',
+        'id="custom_event_type"',
+        'id="event_date"',
+        'id="end_date"',
+        'id="location"',
+        'id="guest_count"',
+        'id="budget_total"',
+        'id="description"',
+        'id="style_vibe"',
+        'id="priorities_text"',
+        'id="special_requirements"',
+    ):
+        assert field_id in form_html
+
+    js_text = open("app/static/js/main.js", encoding="utf-8").read()
+    for token_name in (
+        'setFieldValue("custom_event_type"',
+        'setFieldValue("style_vibe"',
+        'setFieldValue("priorities_text"',
+        'setFieldValue("special_requirements"',
+        "intake-optional-details",
+    ):
+        assert token_name in js_text

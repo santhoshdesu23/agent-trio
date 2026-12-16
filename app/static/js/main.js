@@ -2442,12 +2442,55 @@
             var f = prefill.fields || {};
             setFieldValue("title", f.title);
             setFieldValue("event_type", f.event_type);
+            var eventTypeInput = document.getElementById("event_type");
+            if (eventTypeInput && f.event_type) {
+              eventTypeInput.dispatchEvent(new Event("change"));
+            }
+            setFieldValue("custom_event_type", f.custom_event_type);
             setFieldValue("event_date", f.event_date);
             setFieldValue("end_date", f.end_date);
             setFieldValue("location", f.location);
             setFieldValue("guest_count", f.guest_count);
             setFieldValue("budget_total", f.budget_total);
             setFieldValue("description", f.description);
+            setFieldValue("style_vibe", f.style_vibe);
+
+            var hasOptionalPopulated = Boolean(f.custom_event_type || f.style_vibe);
+            if (Array.isArray(f.priorities) && f.priorities.length) {
+              hasOptionalPopulated = true;
+              var checkboxes = Array.prototype.slice.call(
+                document.querySelectorAll('#event-intake-form input[name="priorities"], input[form="event-intake-form"][name="priorities"]')
+              );
+              var presetMap = {};
+              checkboxes.forEach(function (cb) {
+                presetMap[String(cb.value || "").trim().toLowerCase()] = cb;
+              });
+              var extraPriorities = [];
+              f.priorities.forEach(function (p) {
+                var cleaned = String(p || "").trim();
+                if (!cleaned) return;
+                var match = presetMap[cleaned.toLowerCase()];
+                if (match) {
+                  match.checked = true;
+                } else {
+                  extraPriorities.push(cleaned);
+                }
+              });
+              if (extraPriorities.length) {
+                setFieldValue("priorities_text", extraPriorities.join(", "));
+              }
+            }
+
+            if (Array.isArray(f.additional_requirements) && f.additional_requirements.length) {
+              hasOptionalPopulated = true;
+              setFieldValue("special_requirements", f.additional_requirements.join(", "));
+            }
+
+            if (hasOptionalPopulated) {
+              var optionalDetails = document.querySelector(".intake-optional-details");
+              if (optionalDetails) optionalDetails.open = true;
+            }
+
             var startDateInput = document.getElementById("event_date");
             if (startDateInput) {
               startDateInput.dispatchEvent(new Event("change"));

@@ -133,6 +133,10 @@ def _resolve_refs_for_gemini(node: Any, defs: dict[str, Any]) -> Any:
             }
             continue
         cleaned[k] = _resolve_refs_for_gemini(v, defs)
+    if isinstance(cleaned.get("properties"), dict):
+        # Require all declared properties so Gemini emits every field (nullable ones as null)
+        # instead of stopping early on a partial object like {"title": null}.
+        cleaned["required"] = list(cleaned["properties"].keys())
     return cleaned
 
 
