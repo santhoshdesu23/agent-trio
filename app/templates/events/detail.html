@@ -16,6 +16,15 @@
     </p>
   </div>
   <div class="event-actions-group">
+    <button
+      type="button"
+      id="download-complete-pdf-btn"
+      class="btn btn-primary btn-sm"
+      data-pdf-url="{{ url_for('api_v1.api_export_complete_report_pdf', event_id=event.id) }}"
+    >
+      <span class="spinner is-hidden" id="download-pdf-spinner" aria-hidden="true"></span>
+      <span id="download-pdf-label">Download Complete Event Report (PDF)</span>
+    </button>
     {{ button('Back to Dashboard', href=url_for('web.dashboard'), variant='outline', size='sm') }}
     {{ button('Edit Event', href=url_for('web.event_edit', event_id=event.id), variant='secondary', size='sm') }}
     <form class="inline-form" method="post" action="{{ url_for('web.event_delete', event_id=event.id) }}">
@@ -76,14 +85,38 @@
           <dd>{{ event.currency }} {{ '%.2f'|format(event.budget_total) }}</dd>
         </div>
         <div class="event-meta-item">
+          <dt>Event ID</dt>
+          <dd><code>{{ event.id }}</code></dd>
+        </div>
+        {% if event.custom_event_type %}
+        <div class="event-meta-item">
+          <dt>Custom Type</dt>
+          <dd>{{ event.custom_event_type }}</dd>
+        </div>
+        {% endif %}
+        <div class="event-meta-item">
           <dt>Created</dt>
-          <dd>{{ event.local_start.strftime('%b %d, %Y') if event.created_at else '—' }}</dd>
+          <dd>{{ event.created_at.strftime('%b %d, %Y %H:%M UTC') if event.created_at else '—' }}</dd>
         </div>
         <div class="event-meta-item">
           <dt>Last Updated</dt>
           <dd>{{ event.updated_at.strftime('%b %d, %Y %H:%M UTC') if event.updated_at else '—' }}</dd>
         </div>
       </dl>
+
+      {% if event.style_vibe or event.priorities or event.special_requirements %}
+        <dl class="event-meta-list" style="margin-top: 0.75rem;">
+          {% if event.style_vibe %}
+            <div class="event-meta-item"><dt>Style / Vibe</dt><dd>{{ event.style_vibe }}</dd></div>
+          {% endif %}
+          {% if event.priorities %}
+            <div class="event-meta-item"><dt>Priorities</dt><dd>{{ event.priorities|join(', ') }}</dd></div>
+          {% endif %}
+          {% if event.special_requirements %}
+            <div class="event-meta-item"><dt>Special Requirements</dt><dd>{{ event.special_requirements|join(', ') }}</dd></div>
+          {% endif %}
+        </dl>
+      {% endif %}
 
       <h2 class="card-title" style="margin-bottom: 0.5rem;">Event Notes &amp; Description</h2>
       <p class="card-subtitle" style="line-height: 1.7; font-size: 0.95rem;">
@@ -416,6 +449,14 @@
                   {% endfor %}
                 </ul>
               {% endif %}
+              {% if m_out.get('instructions_for_workhorse') %}
+                <h5>Handoff Instructions</h5>
+                <ul>
+                  {% for item in m_out.get('instructions_for_workhorse', []) %}
+                    <li>{{ item }}</li>
+                  {% endfor %}
+                </ul>
+              {% endif %}
             </div>
             <div class="ai-output-box">
               <h4>2. Plan Summary</h4>
@@ -735,6 +776,7 @@
           <div class="ai-output-box">
             <h4>Exports &amp; Printable Report</h4>
             <div class="assistant-examples">
+              <a class="btn btn-primary btn-xs" href="{{ url_for('api_v1.api_export_complete_report_pdf', event_id=event.id) }}">Complete Report (.pdf)</a>
               <a class="btn btn-outline btn-xs" href="{{ url_for('web.event_report_page', event_id=event.id) }}">Printable Report</a>
               <a class="btn btn-outline btn-xs" href="{{ url_for('api_v1.api_export_schedule_md', event_id=event.id) }}">Schedule (.md)</a>
               <a class="btn btn-outline btn-xs" href="{{ url_for('api_v1.api_export_schedule_ics', event_id=event.id) }}">Schedule (.ics)</a>
@@ -768,7 +810,14 @@
             <p class="ai-checklist-meta">Loading live risk analysis and cost forecast...</p>
           </div>
           <div class="ai-output-box">
-            <h4>Human Approvals</h4>
+            <h4>Readiness Assessment</h4>
+            {% if dossier is defined and dossier.readiness %}
+              <p><strong>Score:</strong> {{ dossier.readiness.score }}/100 &middot; <strong>Verdict:</strong> {{ dossier.readiness.verdict|replace('_', ' ')|title }}</p>
+              {% if dossier.readiness.reasons %}
+                <ul>{% for rsn in dossier.readiness.reasons %}<li>{{ rsn }}</li>{% endfor %}</ul>
+              {% endif %}
+            {% endif %}
+            <h4 style="margin-top: 0.75rem;">Human Approvals</h4>
             <div id="intel-approvals-list" class="ai-checklist-meta">No approvals recorded yet.</div>
             <div style="margin-top: 0.5rem; display: flex; gap: 0.5rem;">
               <input type="text" id="intel-approval-summary" class="form-input" placeholder="Approval note (e.g., Approved catering budget cap)">

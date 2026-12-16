@@ -1397,6 +1397,40 @@ def api_export_checklist_ics(event_id: str):
     )
 
 
+@api_v1_bp.get("/events/<string:event_id>/exports/report.pdf")
+@api_events_bp.get("/events/<string:event_id>/exports/report.pdf")
+@login_required
+def api_export_complete_report_pdf(event_id: str):
+    """Download the complete authoritative multi-page Event Report PDF."""
+    from app.services.pdf_report_service import (
+        build_complete_event_dossier,
+        generate_complete_event_pdf,
+        sanitize_pdf_filename,
+    )
+
+    user = load_current_user()
+    try:
+        dossier = build_complete_event_dossier(event_id, user.id)
+    except (EventNotFoundError, EventPermissionError):
+        return json_error("NOT_FOUND", "Event not found.", 404)
+
+    try:
+        pdf_bytes = generate_complete_event_pdf(dossier)
+    except Exception:
+        current_app.logger.exception("Complete PDF generation failed for event=%s", event_id)
+        return json_error("PDF_GENERATION_FAILED", "Could not generate the PDF report right now.", 500)
+
+    filename = sanitize_pdf_filename(str(dossier["event"].get("title") or "event"))
+    return Response(
+        pdf_bytes,
+        mimetype="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @api_v1_bp.get("/events/<string:event_id>/report")
 @api_events_bp.get("/events/<string:event_id>/report")
 @login_required

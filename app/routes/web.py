@@ -469,6 +469,9 @@ def event_detail(event_id: str):
         pools["gemini"].has_any_keys()
         or ((current_app.config.get("GROQ_MODEL") or "").strip() and pools["groq"].has_any_keys())
     )
+    from app.services.pdf_report_service import build_complete_event_dossier
+
+    dossier = build_complete_event_dossier(event.id, user.id)
     return render_template(
         "events/detail.html",
         user=user,
@@ -480,6 +483,7 @@ def event_detail(event_id: str):
         plan_versions=plan_versions,
         vendor_count=len(vendors),
         ai_ready=ai_ready,
+        dossier=dossier,
     )
 
 

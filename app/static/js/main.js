@@ -2710,6 +2710,60 @@
     }
   }
 
+  function initPdfReportDownload() {
+    var btn = document.getElementById("download-complete-pdf-btn");
+    if (!btn) return;
+    var spinner = document.getElementById("download-pdf-spinner");
+    var label = document.getElementById("download-pdf-label");
+    var feedbackEl = document.getElementById("ai-studio-feedback");
+    var downloading = false;
+
+    btn.addEventListener("click", function () {
+      var pdfUrl = btn.getAttribute("data-pdf-url");
+      if (!pdfUrl || downloading) return;
+      downloading = true;
+      btn.disabled = true;
+      if (spinner) spinner.classList.remove("is-hidden");
+      if (label) label.textContent = "Generating PDF...";
+
+      fetch(pdfUrl, { headers: { "Accept": "application/pdf" } })
+        .then(function (resp) {
+          if (!resp.ok) {
+            throw new Error("Could not generate the complete PDF report.");
+          }
+          var cd = resp.headers.get("Content-Disposition") || "";
+          var match = cd.match(/filename="([^"]+)"/i);
+          var filename = match ? match[1] : "Agent-Trio-Complete-Event-Report.pdf";
+          return resp.blob().then(function (blob) {
+            return { blob: blob, filename: filename };
+          });
+        })
+        .then(function (result) {
+          var url = window.URL.createObjectURL(result.blob);
+          var a = document.createElement("a");
+          a.href = url;
+          a.download = result.filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          window.URL.revokeObjectURL(url);
+        })
+        .catch(function (err) {
+          if (feedbackEl) {
+            feedbackEl.className = "alert alert-error";
+            feedbackEl.textContent = (err && err.message) || "Failed to download PDF report.";
+            feedbackEl.classList.remove("is-hidden");
+          }
+        })
+        .finally(function () {
+          downloading = false;
+          btn.disabled = false;
+          if (spinner) spinner.classList.add("is-hidden");
+          if (label) label.textContent = "Download Complete Event Report (PDF)";
+        });
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initPasswordToggles();
     initMobileNav();
@@ -2723,5 +2777,6 @@
     initAiStudio();
     initEventPrefill();
     initIntelligenceTab();
+    initPdfReportDownload();
   });
 })();
